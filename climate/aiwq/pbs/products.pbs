@@ -1,0 +1,24 @@
+#!/bin/bash -l
+# AIWQ products (weeks 3-4 quintile probabilities on the 1.5 degree grid) from one ensemble run.
+#   qsub -v INIT=2026-10-22,TAG=ep69_fp32[,CODE=<checkout>] climate/aiwq/pbs/products.pbs
+# Reads .../ensembles/{YYYYmmdd}_00/{TAG}/part_*.zarr, writes .../products/{YYYYmmdd}/{TAG}/.
+#PBS -N aiwq-products
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=8:mem=96GB
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}" "${TAG:?pass -v TAG=<ensemble tag>}"
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+export PYTHONPATH=$CODE/climate/aiwq
+cd $CODE
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+DAY=$(date -d "$INIT" +%Y%m%d)
+time python -W ignore -m aiwq.products build --ensemble $W/ensembles/${DAY}_00/$TAG --init $INIT --out-dir $W/products/$DAY/$TAG
+# how far the new products are from the live submission (different by design: model, ICs, forcing, windows, MSLP)
+python -m aiwq.products compare $W/products/$DAY/$TAG /glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/CREDIT_runs_realtime/submitted_forecasts --init $INIT
