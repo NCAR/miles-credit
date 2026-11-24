@@ -113,6 +113,30 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - [x] Gate: both checkpoints load strictly into gen2 `camulator` (`python -m aiwq.check_checkpoint`), 2074 tensors each:
   - epoch 88: 875,503,404 values
   - epoch 69: 875,545,562 values (2 more diagnostic output channels)
-- [ ] Port check: gen2 + epoch 88 from the old 2026-10-22 inputs reproduces the old member-001 output
+- [x] Port check (2026-11-24): gen2 + epoch 88 from the live pipeline's own 2026-10-22 member-001 inputs reproduces its saved output (see below)
 - [ ] ICs (`ics.py`), forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
+
+## Port check result (phase 2, 2026-11-24)
+
+What was run:
+- `configs/aiwq_ep88.yml` through stock `rollout_gen2.py`.
+- Inputs: the live pipeline's own IC (`GEFS_ICs.001.i.2026-10-22-00000.nc`) and forcing zarr.
+- Comparison: `python -m aiwq.portcheck` against the live `pred_001_*` files. MSLP is recomputed with the live `interp.py`. Numbers are area-weighted relative RMS (difference RMS / spatial std of the old field).
+
+| Run | Lead | TREFHT | PRECT | MSLP |
+|---|---|---|---|---|
+| Local CPU, fp32 (8 steps, 45 min) | 6 h – 2 d | ≤ 7e-6 | ≤ 5e-5 | ≤ 2e-5 |
+| Casper L40 (`pbs/portcheck_ep88.pbs`; 128 steps in 3 min 20 s including model load) | 6 h – 2 d | ≤ 3e-6 | ≤ 3e-5 | ≤ 2e-5 |
+| | 7 d | 5e-6 | 6e-5 | 2e-5 |
+| | 14 d | 7e-5 | 8e-4 | 2e-4 |
+| | 21 d | 6e-4 | 8e-3 | 2e-3 |
+| | 32 d | 3e-2 | 0.17 | 6e-2 |
+
+**Conclusion:** the gen2 port reproduces the live pipeline to float32 rounding. The old outputs are float32: TREFHT differs by ≤ 4e-4 K and MSLP by ≤ 0.07 Pa in the first 2 days.
+
+**What the later growth means:** differences grow only by chaotic amplification of round-off. The old run used an unknown GPU, while this run used an L40 with cuDNN TF32 on and matmul TF32 off. Round-off stays below 1e-4 for about 2 weeks and reaches the percent level only by day 32. Tiny perturbations therefore grow slowly in this model. That matters for the perturbation study: the GEFS-vs-RP spread comparison is planned under phase 8.
+
+Practical notes:
+- `rollout_gen2.py` picks CUDA, then MPS, then CPU, and has no device flag. Local checks patch `credit.distributed.select_device` to force CPU, because CAMulator convolutions have been wrong on MPS. This is also slow locally (5.6 min/step on CPU).
+- Casper L40 jobs go to the `vis` queue, and `gpu_type` must sit inside the `select` chunk.
