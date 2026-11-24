@@ -1,10 +1,192 @@
-# AIWQ ensemble rollout with the released CAMulator (epoch 69 of NEW_CLI_JOHN_CASPER_extended_v2).
-# Model block from climate/camulator_gen2/configs/camulator_hf.yml (the stock gen2 ``camulator`` class; HFCamulator
-# only adds layer freezing for training). The data, preblock, postblock and inference sections are added with the
-# IC, forcing and driver steps; see climate/aiwq/AIWQ_GEN2_STATUS.md.
+# AIWQ rollout with the released CAMulator (epoch 69 of NEW_CLI_JOHN_CASPER_extended_v2).
+# Model, scaler and inference postblocks are those of climate/camulator_gen2/configs/camulator_hf.yml, which
+# reproduces epoch 69's gen1 inference on Casper to ~1e-6 (TF32 off): HF tracer fixer in normalized space (9
+# tracers, level-0 stats bug kept), wind artifact filter, inverse scale, mass / water / up-down energy fixers.
+# The stock gen2 ``camulator`` class is used (HFCamulator only adds layer freezing for training).
 #
-# Gate: python -m aiwq.check_checkpoint -c climate/aiwq/configs/aiwq_ep69.yml \
-#           --checkpoint /glade/derecho/scratch/wchapman/CREDIT_runs/NEW_CLI_JOHN_CASPER_extended_v2/checkpoint.pt00069.pt
+# The data paths below are the 2026-10-22 AIWQ inputs (aiwq.ics / aiwq.forcing); the ensemble driver
+# (python -m aiwq.rollout) overrides the prognostic path per GEFS member and the forcing path per init.
+#
+#   python -m aiwq.check_checkpoint -c climate/aiwq/configs/aiwq_ep69.yml --checkpoint <save_loc>/checkpoint.pt
+#   python -m aiwq.rollout -c climate/aiwq/configs/aiwq_ep69.yml --init 2026-10-22 ...
+#
+# save_loc must hold epoch 69 as checkpoint.pt (a symlink to
+# /glade/derecho/scratch/wchapman/CREDIT_runs/NEW_CLI_JOHN_CASPER_extended_v2/checkpoint.pt00069.pt is enough).
+
+save_loc: '/glade/derecho/scratch/cbecker/aiwq_gen2/models/ep69'
+seed: 1000
+
+custom_objects:
+  hf_tracer_fixer:
+    object_type: postblock
+    module_path: camulator_gen2.postblocks
+    module_name: HFTracerFixer
+
+data:
+  source:
+    CESM:
+      dataset_type: "local"
+      level_coord: "level"
+      variables:
+        prognostic:
+          vars_3D: ['U', 'V', 'T', 'Qtot']
+          vars_2D: ['PS', 'TREFHT']
+          path: '/glade/derecho/scratch/cbecker/aiwq_gen2/ics/gefs.20261022/00/gefs_cam_c00.nc'
+        diagnostic:
+          vars_2D: ['PRECT', 'TS', 'CLDHGH', 'CLDLOW', 'CLDMED', 'TAUX', 'TAUY', 'U10', 'QFLX', 'FSDS_J', 'FLDS_J', 'FSUS', 'FLUS', 'SHFLX', 'LHFLX', 'FSUTOA', 'FLUT']
+        dynamic_forcing:
+          vars_2D: ['SOLIN', 'SST', 'ICEFRAC', 'co2vmr_3d']
+          path: '/glade/derecho/scratch/cbecker/aiwq_gen2/forcing/cam_forcing_20261022.nc'
+        static:
+          vars_2D: ['z_norm', 'LANDM_COSLAT']
+          path: '/glade/campaign/cisl/aiml/credit/cesm_exercise/static/statics_b_credit_runs_f32_02.nc'
+  timestep: "6h"
+  history_len: 1
+  forecast_len: 1
+  lead_time_periods: 6
+
+preblocks:
+  per_step:
+    scaler:
+      type: bridgescaler_transform
+      args:
+        scaler_path: &scaler /glade/campaign/cisl/aiml/credit/cesm_exercise/scaler_spatial_PS.json
+        spatial_variables: &spatial
+          - CESM/prognostic/2d/PS
+        variables:
+          - CESM/prognostic/3d/U
+          - CESM/prognostic/3d/V
+          - CESM/prognostic/3d/T
+          - CESM/prognostic/3d/Qtot
+          - CESM/prognostic/2d/PS
+          - CESM/prognostic/2d/TREFHT
+          - CESM/dynamic_forcing/2d/SOLIN
+          - CESM/dynamic_forcing/2d/SST
+          - CESM/dynamic_forcing/2d/ICEFRAC
+          - CESM/dynamic_forcing/2d/co2vmr_3d
+        method: transform
+        scaler_params:
+          channels_last: False
+    concat:
+      type: concat
+
+postblocks:
+  per_step:
+    reconstruct:
+      type: reconstruct
+    tracer_fixer:
+      type: hf_tracer_fixer
+      args:
+        mean_path: /glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+        std_path: /glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+        tracer_vars:
+          - CESM/prognostic/3d/Qtot
+          - CESM/diagnostic/2d/PRECT
+          - CESM/diagnostic/2d/CLDHGH
+          - CESM/diagnostic/2d/CLDLOW
+          - CESM/diagnostic/2d/CLDMED
+          - CESM/diagnostic/2d/FSDS_J
+          - CESM/diagnostic/2d/FSUS
+          - CESM/diagnostic/2d/FSUTOA
+          - CESM/diagnostic/2d/FLUT
+        tracer_thres: 0.0
+        tracer_thres_max: [null, null, 1, 1, 1, null, null, null, null]
+        replicate_level0_stats_bug: True
+    wind_filter:
+      type: wind_artifact_filter
+      args:
+        u_var: CESM/prognostic/3d/U
+        v_var: CESM/prognostic/3d/V
+        target_vars:
+          - CESM/prognostic/3d/U
+          - CESM/prognostic/3d/V
+          - CESM/prognostic/3d/T
+          - CESM/prognostic/3d/Qtot
+        mask_level: 14
+        target_levels: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        speed_threshold: 2.8
+        smooth_sigma: 1.2
+        smooth_sigma_zonal: 2.0
+        smooth_sigma_meridional: 0.5
+        dilation_zonal: 15
+        dilation_meridional: 5
+        falloff_sigma: 4.0
+        preserve_amplitude: true
+    inverse_scale:
+      type: bridgescaler_transform
+      args:
+        method: inverse_transform
+        scaler_path: *scaler
+        spatial_variables: *spatial
+        variables:
+          - CESM/prognostic/3d/U
+          - CESM/prognostic/3d/V
+          - CESM/prognostic/3d/T
+          - CESM/prognostic/3d/Qtot
+          - CESM/prognostic/2d/PS
+          - CESM/prognostic/2d/TREFHT
+          - CESM/diagnostic/2d/PRECT
+          - CESM/diagnostic/2d/TS
+          - CESM/diagnostic/2d/CLDHGH
+          - CESM/diagnostic/2d/CLDLOW
+          - CESM/diagnostic/2d/CLDMED
+          - CESM/diagnostic/2d/TAUX
+          - CESM/diagnostic/2d/TAUY
+          - CESM/diagnostic/2d/U10
+          - CESM/diagnostic/2d/QFLX
+          - CESM/diagnostic/2d/FSDS_J
+          - CESM/diagnostic/2d/FLDS_J
+          - CESM/diagnostic/2d/FSUS
+          - CESM/diagnostic/2d/FLUS
+          - CESM/diagnostic/2d/SHFLX
+          - CESM/diagnostic/2d/LHFLX
+          - CESM/diagnostic/2d/FSUTOA
+          - CESM/diagnostic/2d/FLUT
+    mass_fixer:
+      type: global_mass_fixer
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        fix_level_num: 14
+        q_var: CESM/prognostic/3d/Qtot
+        sp_var: CESM/prognostic/2d/PS
+    water_fixer:
+      type: global_water_fixer
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        lead_time_periods: 6
+        q_var: CESM/prognostic/3d/Qtot
+        sp_var: CESM/prognostic/2d/PS
+        precip_var: CESM/diagnostic/2d/PRECT
+        evapor_var: CESM/diagnostic/2d/QFLX
+    energy_fixer_updown:
+      type: global_energy_fixer_updown
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        lead_time_periods: 6
+        surface_geopotential_name: PHIS
+        T_var: CESM/prognostic/3d/T
+        q_var: CESM/prognostic/3d/Qtot
+        U_var: CESM/prognostic/3d/U
+        V_var: CESM/prognostic/3d/V
+        sp_var: CESM/prognostic/2d/PS
+        toa_down_solar_input_var: CESM/dynamic_forcing/2d/SOLIN
+        toa_up_solar_var: CESM/diagnostic/2d/FSUTOA
+        toa_up_olr_var: CESM/diagnostic/2d/FLUT
+        surf_down_solar_var: CESM/diagnostic/2d/FSDS_J
+        surf_up_solar_var: CESM/diagnostic/2d/FSUS
+        surf_down_lw_var: CESM/diagnostic/2d/FLDS_J
+        surf_up_lw_var: CESM/diagnostic/2d/FLUS
+        surf_sh_var: CESM/diagnostic/2d/SHFLX
+        surf_lh_var: CESM/diagnostic/2d/LHFLX
 
 model:
   type: "camulator"
@@ -38,3 +220,36 @@ model:
     mode: earth
     pad_lat: [48, 48]
     pad_lon: [48, 48]
+
+# Inference only. `credit check` requires these training sections; they are not used by the rollout.
+trainer:
+  type: gen2
+  parallelism:
+    data: none
+    tensor: 1
+    domain: 1
+loss:
+  training_loss: mse
+
+inference:
+  run_mode: single
+  mode: none
+  save_forecast: '/glade/derecho/scratch/cbecker/aiwq_gen2/rollout_stock/ep69'
+  single_forecast:
+    start_datetime: "2026-10-22T00:00Z"
+    forecast_length: "32d"
+  output:
+    format: netcdf
+    group_by: full
+    variables:
+      - name: "CESM/prognostic/3d/U"
+      - name: "CESM/prognostic/3d/V"
+      - name: "CESM/prognostic/3d/T"
+      - name: "CESM/prognostic/3d/Qtot"
+      - name: "CESM/prognostic/2d/PS"
+      - name: "CESM/prognostic/2d/TREFHT"
+      - name: "CESM/diagnostic/2d/PRECT"
+    encoding:
+      dtype: float32
+      zlib: true
+      complevel: 1

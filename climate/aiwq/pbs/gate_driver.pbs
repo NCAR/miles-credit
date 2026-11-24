@@ -1,0 +1,42 @@
+#!/bin/bash -l
+# Phase 5 gate and benchmark on one L40, epoch 69, init 2026-10-22, TF32 off.
+#  1. aiwq.rollout runs members 1, 2, 3, 12 as one batch of 4 for 8 steps and saves their realized ICs.
+#  2. aiwq.stock runs the stock rollout_gen2 on each saved IC (batch 1).
+#  3. aiwq.gate compares the two.
+#  4. Benchmark: members 1-16, 8 steps, batch sizes 1, 4, 8, 16 (a failure, e.g. out of memory, is logged).
+# Before submitting: models/ep69/checkpoint.pt -> epoch 69 (read only).
+#PBS -N aiwq-gate-driver
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=8:ngpus=1:mem=96GB:gpu_type=l40
+#PBS -l walltime=01:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/gate_driver.log
+
+set -uo pipefail
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq
+nvidia-smi -L
+
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+INIT=2026-10-22
+CFG=climate/aiwq/configs/aiwq_ep69.yml
+COMMON=(-c $CFG --init $INIT --ic-dir $W/ics/gefs.20261022/00 --forcing $W/forcing/cam_forcing_20261022.nc
+        --out-dir $W/ensembles --qtot-range $W/training_ranges/training_range_qtot.nc --forecast-length 2d)
+G=$W/gate/20261022_ep69
+rm -rf $G $W/ensembles/20261022_00/gate
+mkdir -p $G
+
+python -m aiwq.rollout "${COMMON[@]}" --tag gate --members 1-3,12 --batch-size 4 --save-ics $G/ics || exit 1
+for m in 001 002 003 012; do
+    python -m aiwq.stock -c $CFG --ic $G/ics/member_$m.nc --forcing $W/forcing/cam_forcing_20261022.nc \
+        --init $INIT --forecast-length 2d --save-dir $G/stock/member_$m > $G/stock_$m.log 2>&1 || { echo "stock $m failed"; tail -20 $G/stock_$m.log; exit 1; }
+done
+python -m aiwq.gate --driver $W/ensembles/20261022_00/gate/part_000.zarr --stock-dir $G/stock --init $INIT \
+    --members 1 2 3 12 --csv $G/gate.csv
+
+for B in 1 4 8 16; do
+    rm -rf $W/ensembles/20261022_00/bench_b$B
+    python -m aiwq.rollout "${COMMON[@]}" --tag bench_b$B --members 1-16 --batch-size $B 2>&1 | grep -E "members \[|Error|error|done" || echo "batch size $B failed"
+done
