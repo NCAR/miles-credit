@@ -215,7 +215,15 @@ The coast threshold (`coast_tol=0.05`) is conservative. At 0.2, 614 more cells w
 
 Data availability:
 - Kirsten's scratch has CESM run years 2000–2002, 2025 and 2026 only; 2003–2021 have been purged.
-- No 2027 file exists. Forecasts that end in 2027 (inits from 2026-12-03) cannot be built from this folder, in either pipeline.
+- No 2027 file exists. The live pipeline cannot build forecasts that end in 2027 (inits from 2026-12-03).
+- `aiwq.forcing` falls back to the latest earlier year (added 2026-11-24, 3bd83691):
+  - Only SOLIN, co2vmr_3d and the land mask come from this file.
+  - SOLIN changes by ~0.03% a year (2025 vs 2026 on 31 Dec: max 0.41 W/m²).
+  - CO₂ is spatially uniform and rises 2.99 ppm/yr through 2026.
+  - So the latest year is reused with dates relabelled, and CO₂ is raised by that year's own increase. The substitution is recorded in the file attribute `cesm_year_substitutions`.
+  - Checked on Casper: the 2026-10-22 forcing rebuilt identically, and a 31 Dec → 1 Jan 2027 window gives continuous CO₂ (433.507 → 433.522 ppm).
+- NaN in selected values now raises. The live 2025 file is NaN except near 31 Dec.
+- For the live pipeline, the equivalent fix is a full copy of the 2026 zarr (7.5 GB, all 49 variables, since `prepare_init.py` concatenates it with 2026) relabelled to 2027. Whether to place it is for the user or Kirsten.
 
 ## Ensemble driver (phase 5, 2026-11-24)
 
