@@ -5,8 +5,7 @@
 #PBS -N aiwq-portcheck-ep88
 #PBS -A NAML0001
 #PBS -q casper
-#PBS -l select=1:ncpus=8:ngpus=1:mem=64GB
-#PBS -l gpu_type=a100
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64GB:gpu_type=a100
 #PBS -l walltime=01:00:00
 #PBS -j oe
 #PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/portcheck_ep88.log
