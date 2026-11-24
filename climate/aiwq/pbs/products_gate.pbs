@@ -1,0 +1,29 @@
+#!/bin/bash -l
+# Products gate: rebuild one init's live products from the live pipeline's per-step files (live windows and
+# MSLP) with aiwq.products and compare them with the files that were submitted. Also runs the products tests
+# (the regrid test needs xESMF, which only the Casper env has).
+#   qsub -v INIT=2026-10-22[,CODE=<checkout>] climate/aiwq/pbs/products_gate.pbs
+#PBS -N aiwq-products-gate
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=16:mem=64GB
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/products_gate.log
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}"
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+export PYTHONPATH=$CODE/climate/aiwq
+cd $CODE
+python -c "import aiwq.products as p; print('aiwq.products from', p.__file__)"
+python -m pytest -q climate/aiwq/tests/test_products.py -p no:warnings
+
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+LIVE=/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/CREDIT_runs_realtime
+OUT=$W/products/$(date -d "$INIT" +%Y%m%d)/live_rebuilt
+rm -rf $OUT
+time python -W ignore -m aiwq.products build --live-dir $LIVE/AIWQ_rollout/camulator/$INIT/${INIT}T00Z --init $INIT --out-dir $OUT --nprocs 16
+python -m aiwq.products compare $OUT $LIVE/submitted_forecasts --init $INIT
