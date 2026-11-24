@@ -1,0 +1,26 @@
+#!/bin/bash -l
+# Driver benchmark on one GPU: epoch 69, members 1-8 as one batch, 8 steps, profiled, for each TF32 setting in TFS.
+#   qsub -l select=1:ncpus=8:ngpus=1:mem=64GB:gpu_type=v100 -v GPU=v100,TFS=off climate/aiwq/pbs/bench_gpu.pbs
+#PBS -N aiwq-bench
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64GB:gpu_type=v100
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -uo pipefail
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq
+nvidia-smi --query-gpu=name,memory.total,clocks.max.sm --format=csv
+python -c "import torch; print(torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+for TF in ${TFS:-off}; do
+    T=bench_${GPU:-gpu}_tf32$TF
+    rm -rf $W/ensembles/20261022_00/$T
+    python -m aiwq.rollout -c climate/aiwq/configs/aiwq_ep69.yml --init 2026-10-22 --ic-dir $W/ics/gefs.20261022/00 \
+        --forcing $W/forcing/cam_forcing_20261022.nc --out-dir $W/ensembles --qtot-range $W/training_ranges/training_range_qtot.nc \
+        --forecast-length 2d --tag $T --members 1-8 --batch-size 8 --tf32 $TF --profile 2>&1 | grep -E "members \[|Error|error" \
+        || echo "tf32=$TF failed"
+done
