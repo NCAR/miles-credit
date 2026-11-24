@@ -13,3 +13,6 @@ dependencies = ["miles-credit", "camulator-gen2"]
 
 [tool.setuptools]
 packages = ["aiwq"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

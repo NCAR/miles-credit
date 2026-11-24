@@ -1,0 +1,40 @@
+# AIWQ ensemble rollout with the checkpoint the live AIWQ pipeline uses: epoch 88 of
+# wxformermod_sharp_SpatPS_pxshf (/glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/,
+# gen1 ``crossformer`` with the PixelShuffle up_block4 = gen2 ``camulator``; trained 1980-2012, 15 diagnostics).
+# The data, preblock, postblock and inference sections are added with the IC, forcing and driver steps.
+#
+# Gate: python -m aiwq.check_checkpoint -c climate/aiwq/configs/aiwq_ep88.yml \
+#           --checkpoint /glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/checkpoint.pt00088.pt
+
+model:
+  type: "camulator"
+  frames: 1
+  image_height: 192
+  image_width: 288
+  levels: 32
+  channels: 4               # 3D prognostic: U V T Qtot
+  surface_channels: 2       # 2D prognostic: PS TREFHT
+  input_only_channels: 6    # dynamic forcing SOLIN SST ICEFRAC co2vmr_3d + static z_norm LANDM_COSLAT
+  output_only_channels: 15  # diagnostic variables
+  patch_width: 1
+  patch_height: 1
+  frame_patch_size: 1
+  dim: [256, 512, 1024, 2048]
+  depth: [2, 2, 18, 2]
+  global_window_size: [4, 4, 2, 1]
+  local_window_size: 3
+  cross_embed_kernel_sizes:
+    - [4, 8, 16, 32]
+    - [2, 4]
+    - [2, 4]
+    - [2, 4]
+  cross_embed_strides: [2, 2, 2, 2]
+  attn_dropout: 0.
+  ff_dropout: 0.
+  use_spectral_norm: True
+  interp: True
+  padding_conf:
+    activate: True
+    mode: earth
+    pad_lat: [48, 48]
+    pad_lon: [48, 48]
