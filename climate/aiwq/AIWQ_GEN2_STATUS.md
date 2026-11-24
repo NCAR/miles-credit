@@ -18,7 +18,7 @@ Branches:
 - `aiwq-gen2` may be pushed as an unmerged branch.
 - Open:
   - **A.** SST/ICEFRAC time evolution: persist the init anomaly on the CESM climatology, or hold the init snapshot.
-  - **E.** Which species make up Qtot.
+  - ~~E.~~ Qtot species: decided 2026-11-24 to match training, i.e. sphum + rainwat + snowwat + graupel, then clip per level to the training maximum.
 
 ## Do not touch (the live weekly job depends on these)
 
@@ -114,7 +114,8 @@ Found on `main` but not used by this pipeline (commit if wanted):
   - epoch 88: 875,503,404 values
   - epoch 69: 875,545,562 values (2 more diagnostic output channels)
 - [x] Port check (2026-11-24): gen2 + epoch 88 from the live pipeline's own 2026-10-22 member-001 inputs reproduces its saved output (see below)
-- [ ] ICs (`ics.py`), forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
+- [x] ICs for 2026-10-22 (`aiwq.ics`, `pbs/build_ics.pbs`; see below)
+- [ ] Forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -140,3 +141,30 @@ What was run:
 Practical notes:
 - `rollout_gen2.py` picks CUDA, then MPS, then CPU, and has no device flag. Local checks patch `credit.distributed.select_device` to force CPU, because CAMulator convolutions have been wrong on MPS. This is also slow locally (5.6 min/step on CPU).
 - Casper L40 jobs go to the `vis` queue, and `gpu_type` must sit inside the `select` chunk.
+
+## New initial conditions (phase 3, 2026-11-24)
+
+How they were built:
+- `python -m aiwq.ics`, run by `pbs/build_ics.pbs` with `-v INIT=2026-10-22`. All 31 members took 1 min 40 s with 8 workers on one Casper CPU node.
+- Output: `/glade/derecho/scratch/cbecker/aiwq_gen2/ics/gefs.20261022/00/gefs_cam_{member}.nc`, 633 MB in total.
+- Each file holds U, V, T, Qtot (32 levels), PS and TREFHT, plus TS (`tsea`), `tref`, ICEFRAC and LANDFRAC for the forcing step.
+- Qtot is clipped to `[0, max]` per level. The maxima come from `aiwq.training_ranges`: every 29th step of the 1980–2014 training zarrs, 1,785 samples, written to `.../training_ranges/training_range_qtot.nc`.
+
+`python -m aiwq.ic_checks` against the live ICs (`ic_checks.csv` next to the files). Values are min / median / max over the 31 members.
+
+| Check | New | Live (2026-11-19 c00, for reference) |
+|---|---|---|
+| U, V RMS ratio new/live | 0.667 / 0.667 / 0.667 | (1.5× too strong) |
+| max \|U\| (m/s) | 90.0 / 90.8 / 92.0 | 134.9 / 136.3 / 138.0 on 10-22 |
+| PS z RMS, 0–200 m | 1.07 / 1.09 / 1.11 | 1.15 |
+| PS z RMS, 200–1000 m | 0.79 / 0.80 / 0.82 | 3.5 |
+| PS z RMS, 1000–2000 m | 0.72 / 0.73 / 0.74 | 6.0 |
+| PS z RMS, >2000 m | 0.46 / 0.48 / 0.48 | 3.8 |
+| Qtot max z | 161 / 161 / 195 (training max ≈ 375) | up to 917 from vapour alone |
+| Qtot above training max / negative | 0 / 0 | — |
+| T max \|z\| | 2.90 / 2.97 / 3.06 | — |
+
+**How much the clip touched:**
+- 78,318 values across the 31 members, 0.14% of all Qtot values.
+- Most of it is in the stratosphere (0.3–0.5% at 25–75 hPa, where GEFS is moister than any CESM sample) and the mid-troposphere (0.25–0.37% at 320–610 hPa, convective cores where GFS snow and graupel exceed CAM's).
+- Clipping removes water, so the mass and water fixers see slightly drier columns there.
