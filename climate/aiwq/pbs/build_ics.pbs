@@ -1,0 +1,38 @@
+#!/bin/bash -l
+# Build the 31 CAM-grid GEFS initial conditions for one init (aiwq.ics) and check them against the live ICs.
+#   qsub -v INIT=2026-10-22 climate/aiwq/pbs/build_ics.pbs
+# Reads raw GEFS tiles from the live pipeline's download folder (read only).
+#PBS -N aiwq-build-ics
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=16:mem=160GB
+#PBS -l walltime=01:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}"
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq
+
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+STATICS=/glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+DAY=$(date -d "$INIT" +%Y%m%d)
+
+time python -m aiwq.ics --init "$INIT" \
+    --gefs-root /glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS \
+    --out-dir "$W/ics" \
+    --weights /glade/work/dgagne/camulator_gefs_weights.nc \
+    --statics "$STATICS" \
+    --qtot-range "$W/training_ranges/training_range_qtot.nc" \
+    --nprocs 8
+
+python -m aiwq.ic_checks \
+    --new-dir "$W/ics/gefs.$DAY/00" \
+    --old-dir "/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS_CAM/gefs.$DAY/00" \
+    --mean /glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc \
+    --std /glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc \
+    --statics "$STATICS" \
+    --qtot-range "$W/training_ranges/training_range_qtot.nc" \
+    --csv "$W/ics/gefs.$DAY/00/ic_checks.csv"
