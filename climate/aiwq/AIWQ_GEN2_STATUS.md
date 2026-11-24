@@ -116,7 +116,8 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - [x] Port check (2026-11-24): gen2 + epoch 88 from the live pipeline's own 2026-10-22 member-001 inputs reproduces its saved output (see below)
 - [x] ICs for 2026-10-22 (`aiwq.ics`, `pbs/build_ics.pbs`; see below)
 - [x] Forcing for 2026-10-22 (`aiwq.forcing`; see below)
-- [ ] Batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
+- [x] Batched driver (`aiwq.rollout`), gate and profile (see below)
+- [ ] Production job script, products (`products.py`), scoring (`score.py`)
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -215,3 +216,48 @@ The coast threshold (`coast_tol=0.05`) is conservative. At 0.2, 614 more cells w
 Data availability:
 - Kirsten's scratch has CESM run years 2000–2002, 2025 and 2026 only; 2003–2021 have been purged.
 - No 2027 file exists. Forecasts that end in 2027 (inits from 2026-12-03) cannot be built from this folder, in either pipeline.
+
+## Ensemble driver (phase 5, 2026-11-24)
+
+Pieces:
+- `aiwq.perturb`: the live 31 × 11 RP ensemble, using the live member numbering and ±0.15 pairs. File numbers are seeded by (init, GEFS member). FV winds are unstaggered by averaging, and Qtot is re-clipped. RP files are on the CAM grid, with latitude south to north and the same 32 levels.
+- `aiwq.rollout`: members ride on the batch dimension through stock `run_forecast`, and the model is loaded once per process. Members are split by torchrun rank or PBS array index, with one zarr part per rank.
+- `aiwq.outputs`:
+  - On-device 6-hourly TREFHT, PRECT, PS and T_bottom.
+  - Daily means of all 2-D outputs plus Z500, U200, U850 and T850.
+  - Raises on any non-finite value and on a missing step.
+- **Z is computed from interface geopotential.** The stock gen2 `credit/postblock/geopotential.py` (level centres, sign-flipped) puts Z500 +33 m high against CESM's own Z500 (2010 samples). The interface method is within −2.3 m mean, 3 m RMS. This is a base-CREDIT issue to raise separately: changing it affects ERA5 models.
+
+Gate (`pbs/gate_driver.pbs`, L40, TF32 off): members 1, 2, 3 and 12 as one batch, against batch-1 stock `rollout_gen2` runs of the same saved ICs, over 8 steps:
+
+| Variable | Relative RMS | Max \|Δ\| |
+|---|---|---|
+| PS | ≤ 6e-6 | 0.06 Pa |
+| TREFHT | ≤ 6e-6 | 4e-4 K |
+| T_bottom | ≤ 9e-6 | 4e-4 K |
+| PRECT | ≤ 3e-5 | — |
+
+No growth with lead time.
+
+**Bug the gate caught:** the dataset picks forcing by the timestamp in its key `(init + step·dt, step)`. The first driver version passed `(init, step)`, which froze the forcing at its init value after step 1 (up to 65% PRECT difference by step 8). Fixed in 36fc60c5.
+
+Profile (L40, s/step):
+
+| | Model | Everything else | Per member-step |
+|---|---|---|---|
+| batch 1, TF32 off | 0.24 | 0.05 | 0.27–0.30 |
+| batch 8, TF32 off | 1.87 | 0.09 | 0.245 |
+| batch 8, TF32 on | 1.13 | 0.08 | 0.152 |
+
+- The model is compute-bound already at batch 1. Batching only saves fixed per-step overhead (scaler, inverse scale, wind filter, output).
+- Peak GPU memory is 9.4–10 GiB at batch 8.
+- A first run on the same L40 was ~4× slower and uneven (0.7–2.8 s per member-step), probably because the node was shared. Expect variable timings on `vis`.
+
+Full ensemble (341 × 128 = 43,648 member-steps) at these rates:
+
+| | 1 L40 | 4 L40s (array) |
+|---|---|---|
+| TF32 off | ~3.0 h | ~45 min |
+| TF32 on | ~1.8 h | ~28 min |
+
+Live pipeline for comparison: ~6–10 h.
