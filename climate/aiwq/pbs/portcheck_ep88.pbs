@@ -1,0 +1,31 @@
+#!/bin/bash -l
+# Phase 2 port check: gen2 + epoch 88 from the live pipeline's own 2026-10-22 member-001 inputs, 32 days, then
+# compare all 128 steps with the live pipeline's saved output (TREFHT, PRECT, MSLP).
+# Before submitting: save_loc (models/ep88) must hold checkpoint.pt -> /glade/work/cbecker/AIWQ_models/checkpoint.pt.
+#PBS -N aiwq-portcheck-ep88
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64GB
+#PBS -l gpu_type=a100
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/portcheck_ep88.log
+
+set -euo pipefail
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq
+nvidia-smi -L
+python -c "import torch; print('torch', torch.__version__, 'cudnn.allow_tf32', torch.backends.cudnn.allow_tf32, 'matmul.allow_tf32', torch.backends.cuda.matmul.allow_tf32)"
+
+OUT=/glade/derecho/scratch/cbecker/aiwq_gen2/portcheck/ep88_old_inputs
+time python credit/applications/rollout_gen2.py -c climate/aiwq/configs/aiwq_ep88.yml
+
+python -m aiwq.portcheck \
+    --gen2 "$OUT/20261022_0000Z/full.nc" \
+    --old-dir /glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/CREDIT_runs_realtime/AIWQ_rollout/camulator/2026-10-22/2026-10-22T00Z \
+    --member 001 \
+    --statics /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc \
+    --old-credit-parent /glade/derecho/scratch/cbecker/aiwq_gen2 \
+    --steps 128 \
+    --csv "$OUT/portcheck_ep88_member001.csv"

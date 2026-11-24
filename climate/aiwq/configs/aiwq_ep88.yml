@@ -1,10 +1,162 @@
-# AIWQ ensemble rollout with the checkpoint the live AIWQ pipeline uses: epoch 88 of
-# wxformermod_sharp_SpatPS_pxshf (/glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/,
-# gen1 ``crossformer`` with the PixelShuffle up_block4 = gen2 ``camulator``; trained 1980-2012, 15 diagnostics).
-# The data, preblock, postblock and inference sections are added with the IC, forcing and driver steps.
+# AIWQ rollout with the checkpoint the live AIWQ pipeline uses: epoch 88 of wxformermod_sharp_SpatPS_pxshf
+# (/glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/, gen1 ``crossformer`` with the
+# PixelShuffle up_block4 = gen2 ``camulator``; trained 1980-2012, 15 diagnostics with net fluxes, static_first: True).
 #
-# Gate: python -m aiwq.check_checkpoint -c climate/aiwq/configs/aiwq_ep88.yml \
-#           --checkpoint /glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/checkpoint.pt00088.pt
+# This file reproduces the live gen1 setup (kjmayer config/subseasonal_KJM_AIWQ_v2.yml) in gen2:
+#   gen1 model with TracerFixer inside  -> reconstruct, inverse_scale, tracer_fixer (physical space, same clip)
+#   GlobalMassFixer / Water / Energy    -> global_mass_fixer, global_water_fixer, global_energy_fixer_net
+#   std_new z-score (PS per grid point) -> bridgescaler JSON built by `python -m aiwq.scalers --model ep88`
+# The ERA5-scaled CAMulator data store fluxes as J m-2 per 6 h step, positive downward, which is the convention
+# global_energy_fixer_net expects. No wind_artifact_filter: the gen1 pipeline did not have one.
+#
+# The data block currently points at the live pipeline's own inputs for the 2026-10-22 init (member 001) for the
+# port check (phase 2). It switches to the new IC and forcing files once those steps exist.
+#
+#   python -m aiwq.check_checkpoint -c climate/aiwq/configs/aiwq_ep88.yml --checkpoint <save_loc>/checkpoint.pt
+#   python credit/applications/rollout_gen2.py -c climate/aiwq/configs/aiwq_ep88.yml
+#
+# save_loc must hold the epoch-88 weights as checkpoint.pt (a symlink to /glade/work/cbecker/AIWQ_models/checkpoint.pt
+# is enough; that file is read, never written).
+
+save_loc: '/glade/derecho/scratch/cbecker/aiwq_gen2/models/ep88'
+seed: 1000
+
+data:
+  source:
+    CESM:
+      dataset_type: "local"
+      level_coord: "level"
+      variables:
+        prognostic:
+          vars_3D: ['U', 'V', 'T', 'Qtot']
+          vars_2D: ['PS', 'TREFHT']
+          path: '/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/CREDIT_runs_realtime/AIWQ_inits/20261022/GEFS_ICs.001.i.2026-10-22-00000.nc'
+        diagnostic:
+          vars_2D: ['PRECT', 'TS', 'CLDHGH', 'CLDLOW', 'CLDMED', 'TAUX', 'TAUY', 'U10',
+                    'QFLX', 'FSNS', 'FLNS', 'FSNT', 'FLNT', 'SHFLX', 'LHFLX']
+        dynamic_forcing:
+          vars_2D: ['SOLIN', 'SST', 'ICEFRAC', 'co2vmr_3d']
+          path: '/glade/derecho/scratch/kjmayer/CREDIT_runs/S2Socnlndatm_MLdata/AIWQ_inits/b.e21.CREDIT_climate_branch_allvars_GEFSicefracandsst_2026-10-22.zarr'
+        static:
+          vars_2D: ['z_norm', 'LANDM_COSLAT']
+          path: '/glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc'
+  timestep: "6h"
+  history_len: 1
+  forecast_len: 1
+  lead_time_periods: 6
+
+preblocks:
+  per_step:
+    scaler:
+      type: bridgescaler_transform
+      args:
+        scaler_path: &scaler /glade/derecho/scratch/cbecker/aiwq_gen2/scalers/scaler_ep88_spatial_PS.json
+        spatial_variables: &spatial
+          - CESM/prognostic/2d/PS
+        variables:
+          - CESM/prognostic/3d/U
+          - CESM/prognostic/3d/V
+          - CESM/prognostic/3d/T
+          - CESM/prognostic/3d/Qtot
+          - CESM/prognostic/2d/PS
+          - CESM/prognostic/2d/TREFHT
+          - CESM/dynamic_forcing/2d/SOLIN
+          - CESM/dynamic_forcing/2d/SST
+          - CESM/dynamic_forcing/2d/ICEFRAC
+          - CESM/dynamic_forcing/2d/co2vmr_3d
+        method: transform
+        scaler_params:
+          channels_last: False
+    concat:
+      type: concat
+
+postblocks:
+  per_step:
+    reconstruct:
+      type: reconstruct
+    inverse_scale:
+      type: bridgescaler_transform
+      args:
+        method: inverse_transform
+        scaler_path: *scaler
+        spatial_variables: *spatial
+        variables:
+          - CESM/prognostic/3d/U
+          - CESM/prognostic/3d/V
+          - CESM/prognostic/3d/T
+          - CESM/prognostic/3d/Qtot
+          - CESM/prognostic/2d/PS
+          - CESM/prognostic/2d/TREFHT
+          - CESM/diagnostic/2d/PRECT
+          - CESM/diagnostic/2d/TS
+          - CESM/diagnostic/2d/CLDHGH
+          - CESM/diagnostic/2d/CLDLOW
+          - CESM/diagnostic/2d/CLDMED
+          - CESM/diagnostic/2d/TAUX
+          - CESM/diagnostic/2d/TAUY
+          - CESM/diagnostic/2d/U10
+          - CESM/diagnostic/2d/QFLX
+          - CESM/diagnostic/2d/FSNS
+          - CESM/diagnostic/2d/FLNS
+          - CESM/diagnostic/2d/FSNT
+          - CESM/diagnostic/2d/FLNT
+          - CESM/diagnostic/2d/SHFLX
+          - CESM/diagnostic/2d/LHFLX
+        scaler_params:
+          channels_last: False
+    tracer_fixer:
+      type: tracer_fixer
+      args:
+        tracer_thres: 0.0
+        tracer_vars:
+          - CESM/prognostic/3d/Qtot
+          - CESM/diagnostic/2d/PRECT
+          - CESM/diagnostic/2d/U10
+          - CESM/diagnostic/2d/CLDHGH
+          - CESM/diagnostic/2d/CLDLOW
+          - CESM/diagnostic/2d/CLDMED
+    mass_fixer:
+      type: global_mass_fixer
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        fix_level_num: 14
+        q_var: CESM/prognostic/3d/Qtot
+        sp_var: CESM/prognostic/2d/PS
+    water_fixer:
+      type: global_water_fixer
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        lead_time_periods: 6
+        q_var: CESM/prognostic/3d/Qtot
+        sp_var: CESM/prognostic/2d/PS
+        precip_var: CESM/diagnostic/2d/PRECT
+        evapor_var: CESM/diagnostic/2d/QFLX
+    energy_fixer:
+      type: global_energy_fixer_net
+      args:
+        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
+        grid_type: sigma
+        midpoint: true
+        lead_time_periods: 6
+        surface_geopotential_name: PHIS
+        T_var: CESM/prognostic/3d/T
+        q_var: CESM/prognostic/3d/Qtot
+        U_var: CESM/prognostic/3d/U
+        V_var: CESM/prognostic/3d/V
+        sp_var: CESM/prognostic/2d/PS
+        toa_net_solar_var: CESM/diagnostic/2d/FSNT
+        toa_net_thermal_var: CESM/diagnostic/2d/FLNT
+        surf_net_solar_var: CESM/diagnostic/2d/FSNS
+        surf_net_thermal_var: CESM/diagnostic/2d/FLNS
+        surf_sh_var: CESM/diagnostic/2d/SHFLX
+        surf_lh_var: CESM/diagnostic/2d/LHFLX
 
 model:
   type: "camulator"
@@ -38,3 +190,26 @@ model:
     mode: earth
     pad_lat: [48, 48]
     pad_lon: [48, 48]
+
+inference:
+  run_mode: single
+  mode: none
+  save_forecast: '/glade/derecho/scratch/cbecker/aiwq_gen2/portcheck/ep88_old_inputs'
+  single_forecast:
+    start_datetime: "2026-10-22T00:00Z"
+    forecast_length: "32d"
+  output:
+    format: netcdf
+    group_by: full
+    variables:
+      - name: "CESM/prognostic/3d/U"
+      - name: "CESM/prognostic/3d/V"
+      - name: "CESM/prognostic/3d/T"
+      - name: "CESM/prognostic/3d/Qtot"
+      - name: "CESM/prognostic/2d/PS"
+      - name: "CESM/prognostic/2d/TREFHT"
+      - name: "CESM/diagnostic/2d/PRECT"
+    encoding:
+      dtype: float32
+      zlib: true
+      complevel: 1
