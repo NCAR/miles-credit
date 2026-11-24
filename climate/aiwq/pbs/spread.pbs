@@ -1,0 +1,21 @@
+#!/bin/bash -l
+# Ensemble spread study for one run: GEFS vs RP spread vs lead day, plus initial spread (aiwq.spread).
+#   qsub -v INIT=2026-10-22,TAG=ep69_fp32 climate/aiwq/pbs/spread.pbs
+#PBS -N aiwq-spread
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=8:mem=128GB
+#PBS -l walltime=00:45:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}" "${TAG:?pass -v TAG=<ensemble tag>}"
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+DAY=$(date -d "$INIT" +%Y%m%d)
+time python -W ignore -m aiwq.spread --ensemble $W/ensembles/${DAY}_00/$TAG --init $INIT --ic-dir $W/ics/gefs.$DAY/00 \
+    --qtot-range $W/training_ranges/training_range_qtot.nc --out-dir $W/spread/$DAY/$TAG \
+    --title "Ensemble spread, $TAG, init $INIT (341 members)"
