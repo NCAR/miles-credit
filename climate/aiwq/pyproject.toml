@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiwq-camulator"
+version = "0.1.0"
+description = "AI Weather Quest subseasonal ensemble pipeline for CAMulator on CREDIT gen2 (research; not part of the miles-credit wheel)"
+readme = "README.md"
+requires-python = ">=3.11"
+# miles-credit and camulator-gen2 are installed editable from this repository. On NCAR's shared conda envs install with --no-deps.
+dependencies = ["miles-credit", "camulator-gen2"]
+
+[tool.setuptools]
+packages = ["aiwq"]

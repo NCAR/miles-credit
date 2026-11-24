@@ -1,0 +1,104 @@
+# AIWQ gen2 port — status
+
+Living record for porting the AI Weather Quest (AIWQ) CAMulator ensemble pipeline to CREDIT gen2 and the
+released CAMulator (epoch 69). The full approved plan lives in the session plan file; this doc keeps what
+we found, what we decided, and where things stand.
+
+Branches:
+- `fix/gefs-cam-init` (from `origin/main`): bug fixes that belong in base CREDIT, one commit each. Local only.
+- `aiwq-gen2` (from `origin/camulator-fixes`, with `fix/gefs-cam-init` merged): this package. Unmerged by design.
+
+## Decisions (2026-11-24)
+
+- The new pipeline is research only. The live pipeline stays untouched.
+- Validate on one or two inits with full 341-member runs; the old code is not rerun.
+- Score against the official AIWQ weekly obs. The user downloads them, because it needs the team credential.
+- CO2 uses the actual value (433 ppm in 2026, +4.4σ above the training years).
+- Extra daily 2-D fields are saved.
+- `aiwq-gen2` may be pushed as an unmerged branch.
+- Open:
+  - **A.** SST/ICEFRAC time evolution: persist the init anomaly on the CESM climatology, or hold the init snapshot.
+  - **E.** Which species make up Qtot.
+
+## Do not touch (the live weekly job depends on these)
+
+- `/glade/work/cbecker/miles-credit/`: the live env imports `credit` editable from here (a non-git copy).
+- `/glade/work/cbecker/conda-envs/miles-credit`
+- `/glade/derecho/scratch/cbecker/pert_file_tmp.nc` (written every week by `make_ensemble_aiwq.py`)
+- `/glade/work/cbecker/AIWQ_models/` (read only)
+- Everything under `/glade/work/kjmayer/` and `/glade/derecho/scratch/kjmayer/` (read only)
+
+## The old pipeline
+
+Driver: `/glade/work/kjmayer/research/AIWQ_subCESMulator/miles-credit/scripts/submit_aiwq.sh`. That checkout is NCAR/miles-credit branch `aiwq-c` with local edits. It runs on Casper with 1 GPU and a 24 h walltime, at the Thursday 00Z init.
+
+1. `gefs_init.py` → `credit/gefs.py`. Downloads GEFS c00 + p01–p30, ~114 GB per date. Regrids to f09 with `/glade/work/dgagne/camulator_gefs_weights.nc`. Interpolates to CAM hybrid levels. Sets Qtot = the sum of 6 species.
+2. `prepare_init.py`. Builds the forcing from the CESM run year file, but holds SST (= GEFS `tsea`) and ICEFRAC at the init value for all 32 days.
+3. `make_ensemble_aiwq.py`. Each GEFS member gets 1 copy plus 10 members at ±0.15 × 5 random RP files, giving 341 in total.
+4. `realtime_wrapper.py` + gen1 `rollout_realtime.py`. Runs the 341 members one after another at batch 1. Each takes ~106 s and reloads the checkpoint; the whole rollout takes ~6–10 h.
+5. `prepare_forecast.py`. Computes weekly mean/sum and quintile probabilities against the 20-yr CESM thresholds, then regrids to 1.5°.
+6. `submit_forecast.py`. Submits as `NSFNCAR / subCESMulator`.
+
+Model: epoch 88 of `wxformermod_sharp_SpatPS_pxshf` (trained 1980–2012, z-score normalization, 15 diagnostics, net-flux energy fixer). The live copy is `/glade/work/cbecker/AIWQ_models/checkpoint.pt`. It is identical to `/glade/campaign/cisl/aiml/wchapman/CAMulator_save/wxformermod_sharp_SpatPS_pxshf/checkpoint.pt00088.pt` and has a `model.yml` next to it.
+
+## Problems found (read-only checks, 2026-11-19 init unless noted)
+
+| # | Problem | Evidence | Where it gets fixed |
+|---|---|---|---|
+| 1 | U/V 1.5× too strong | `unstagger_winds` computed `0.5*a + b`. Raw GEFS max \|u\| is 107 m/s; the IC has 154 m/s. | base CREDIT (`fix/gefs-cam-init`) |
+| 2 | SST outside the training conventions | Training floors SST at exactly 273.0 K (ice and cold water) and fills land with 283.0. The live forcing has 9,489 points below 273 K, down to 236 K (GEFS skin temperature over ice), frozen for 32 days. | aiwq forcing step |
+| 3 | Qtot defined differently from training, with tropopause outliers | Training Qtot = Q + RAINQM + SNOWQM exactly (no cloud liquid or ice). Near the tropopause (88–168 hPa), GEFS vapour alone reaches z = 280–917 against training maxima of 38–88. GEFS snow + graupel there is 0.3–1.6 g/kg, against at most 0.04 g/kg in CAM. Perturbed members can go negative. | aiwq IC step (decision E plus a per-level clip) |
+| 4 | PS not on CAM terrain | GEFS and CAM terrain differ by 141 m RMS over land (up to 1,157 m). corr(PS anomaly, Δz) = −0.89. PS z-score RMS is 3.5–6 over terrain and falls to 0.6–0.98 after a hypsometric adjustment. | base CREDIT (opt-in `--target_phis`) |
+| 5 | Weekly pr sum windows | Week 3 sums 31 six-hour steps and week 4 sums 29, instead of 28. | aiwq products step |
+| 6 | Silent failures | Save errors are swallowed, a NaN triggers a silent `break`, and file counts are never checked. | aiwq driver |
+| 7 | Threshold file ends 2026-12-31 | Live post-processing raises a KeyError from the 2026-12-10 init onward. | outside this work (user's call) |
+
+Checked and fine: forcing time alignment, fixer formulas and signs for this data, the tracer fixer, normalization alignment, and PRECT units. PRECT is in m per 6 h; its `m s**-1` label is wrong.
+
+## Base CREDIT fixes (`fix/gefs-cam-init`)
+
+| Commit | Fix |
+|---|---|
+| ab73a2f2 | `unstagger_winds`: average both edges (bug 1) |
+| 5ebc9ad7 | `load_member_tiles`: the `else: raise` hung off `if "smc"`, so any request without smc raised |
+| ed32f4fb | `download_gefs_run`: `fs.get`/`fs.du` used the bare file name instead of the GCS path |
+| 9b5818ae | `regrid_member`: the `levp` loop used the `lev` size, so the surface `zh` interface stayed 0 |
+| b5f4c279 | Opt-in hypsometric PS adjustment to the target terrain, with lapse-rate T below the GEFS surface (`--target_phis`) |
+
+Tests: `tests/test_gefs_cam_init.py` (14 tests). Each fix's test fails without it.
+
+Found on `main` but not used by this pipeline (commit if wanted):
+- `transforms_global.py:385` takes the whole tensor when `num_forcing == 0`.
+- `output.py` `str.strip(suffix)` strips characters, not a suffix.
+- `output.py` swallows every exception.
+- `credit rollout --ensemble-size` is parsed and then dropped.
+- `interp.py` applies one `P0` to both hyam and hyai.
+
+## Data and paths
+
+| What | Path |
+|---|---|
+| Raw GEFS tiles (live job) | `/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS/gefs.YYYYMMDD/00/{c00,p01..p30}/` (dates from 2026-05-07; scratch purge active) |
+| Old parent ICs | `.../AIWQ_init/GEFS_CAM/gefs.YYYYMMDD/00/gefs_cam_grid_{member}.nc` |
+| Old perturbed ICs | `.../AIWQ_init/CREDIT_runs_realtime/AIWQ_inits/YYYYMMDD/GEFS_ICs.NNN.i.YYYY-MM-DD-00000.nc` |
+| Old forcing | `/glade/derecho/scratch/kjmayer/CREDIT_runs/S2Socnlndatm_MLdata/AIWQ_inits/b.e21.CREDIT_climate_branch_allvars_GEFSicefracandsst_YYYY-MM-DD.zarr` |
+| CESM forcing source | `/glade/derecho/scratch/kjmayer/CREDIT_runs/S2Socnlndatm_MLdata/b.e21.CREDIT_climate_branch_allvars_YYYY.zarr` |
+| Old raw output | `.../CREDIT_runs_realtime/AIWQ_rollout/camulator/YYYY-MM-DD/YYYY-MM-DDT00Z/pred_NNN_*_FFF.nc` (05-28 … 11-19) |
+| Old submissions | `.../CREDIT_runs_realtime/submitted_forecasts/` |
+| Quintile thresholds | `/glade/work/jaye/aiwq/aiwq.20yr.quintiles.weekly.nc` (CESM 20-yr; mm/week, K, Pa) |
+| RP perturbation files | `/glade/campaign/cesm/development/cross-wg/S2S/CESM2/CAMI/RP/MM/CESM2.cam.i.MMM.diff.N.nc` |
+| CAM statics (PHIS, hyai in Pa) | `/glade/derecho/scratch/kjmayer/CREDIT_runs/S2Socnlndatm_MLdata/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc` |
+| Epoch 69 | `/glade/derecho/scratch/wchapman/CREDIT_runs/NEW_CLI_JOHN_CASPER_extended_v2/checkpoint.pt00069.pt`, scaler `/glade/campaign/cisl/aiml/credit/cesm_exercise/scaler_spatial_PS.json` |
+| Epoch-69 training data | `/glade/campaign/cisl/aiml/credit/cesm_exercise/data/b.e21.CREDIT_climate_branch_1980_YYYY_zmdata_ERA5scaled_zmdata_Qtot.zarr` |
+| Epoch-88 mean/std | `/glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/{mean,std}_6h_1980_Coupled_2000_2012_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc` |
+
+## Progress
+
+- [x] Audit and plan (2026-11-24)
+- [x] Base fixes, 5 commits on `fix/gefs-cam-init`
+- [x] `aiwq-gen2` worktree and package scaffold
+- [ ] Casper clone `/glade/work/cbecker/miles-credit-aiwq` and env `/glade/work/cbecker/conda-envs/credit-aiwq`
+- [ ] Gate: epochs 69 and 88 load strictly in gen2
+- [ ] Port check: gen2 + epoch 88 from the old 2026-10-22 inputs reproduces the old member-001 output
+- [ ] ICs (`ics.py`), forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
+- [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
