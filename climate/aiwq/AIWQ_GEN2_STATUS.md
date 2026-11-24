@@ -17,7 +17,7 @@ Branches:
 - Extra daily 2-D fields are saved.
 - `aiwq-gen2` may be pushed as an unmerged branch.
 - Open:
-  - **A.** SST/ICEFRAC time evolution: persist the init anomaly on the CESM climatology, or hold the init snapshot.
+  - ~~A.~~ SST/ICEFRAC time evolution: decided 2026-11-24 to hold the GEFS init snapshot, as the live pipeline does, with the value conventions fixed.
   - ~~E.~~ Qtot species: decided 2026-11-24 to match training, i.e. sphum + rainwat + snowwat + graupel, then clip per level to the training maximum.
 
 ## Do not touch (the live weekly job depends on these)
@@ -115,7 +115,8 @@ Found on `main` but not used by this pipeline (commit if wanted):
   - epoch 69: 875,545,562 values (2 more diagnostic output channels)
 - [x] Port check (2026-11-24): gen2 + epoch 88 from the live pipeline's own 2026-10-22 member-001 inputs reproduces its saved output (see below)
 - [x] ICs for 2026-10-22 (`aiwq.ics`, `pbs/build_ics.pbs`; see below)
-- [ ] Forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
+- [x] Forcing for 2026-10-22 (`aiwq.forcing`; see below)
+- [ ] Batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -168,3 +169,48 @@ How they were built:
 - 78,318 values across the 31 members, 0.14% of all Qtot values.
 - Most of it is in the stratosphere (0.3–0.5% at 25–75 hPa, where GEFS is moister than any CESM sample) and the mid-troposphere (0.25–0.37% at 320–610 hPa, convective cores where GFS snow and graupel exceed CAM's).
 - Clipping removes water, so the mass and water fixers see slightly drier columns there.
+
+## Forcing (phase 4, 2026-11-24)
+
+What the live forcing does (`prepare_init.py`):
+- It keeps CESM's 283 K land fill, which is correct.
+- It holds the GEFS day-0 skin temperature on every ocean point and GEFS ice everywhere for all 32 days. On 2026-10-22 ICEFRAC never changes, and SST changes at only one point, where CESM's land fill flips.
+- Pulling SST from the CESM run file would not help. That file is one free-running year: against a 1995–2014 CESM climatology, its 2026-10-22 anomaly correlates −0.20 with the real one, Niño 3.4 is −1.6 K against +3.5 K observed, and its RMS distance from the real ocean (2.27 K) is larger than climatology's (1.90 K).
+- **Decision:** keep persistence and fix the values.
+
+Errors in the live 2026-10-22 forcing:
+- 9,278 ocean points below 273 K (down to 235.5 K): ice-surface temperature.
+- 51 coast points above the training maximum of 305.3 K (up to 324.7 K): land skin temperature.
+- 203 land points with ice (up to 0.87).
+
+Training conventions, checked on 1990/2000/2010 samples:
+- The land fill is 283.0 K on 17,283 always-land points. The CESM 2026 init mask is the same plus one point.
+- With ice above 0.01, ocean SST is exactly 273.0 K at 87–99% of points (99.5% on 22 October). The rest is warmer marginal-ice water.
+- SST never goes below 273 K. ICEFRAC on land is at most 0.01.
+
+`python -m aiwq.forcing` (6 s on the Casper login node) writes `/glade/derecho/scratch/cbecker/aiwq_gen2/forcing/cam_forcing_20261022.nc`, 129 six-hourly times, using:
+- SOLIN and co2vmr_3d from the CESM 2026 run file, matched by month/day/hour. These equal the live file to float32 rounding (SOLIN 6e-5).
+- SST from GEFS c00 `tref` on pure-water cells:
+  - `tref` equals `tsea` within 0.6 K and is no cleaner under ice or on coasts.
+  - Floored at 273 K; land 283 K.
+  - Ice-free coast cells where GEFS's regridded land fraction is above 0.05 are filled from neighbouring water, with ice counted as 273 K.
+- ICEFRAC = GEFS c00 `fice` clipped to [0, 1], and 0 on land.
+
+Changes against the live file:
+
+| | Points | new − live |
+|---|---|---|
+| Pure open water | 27,516 | mean +0.16 K (`tref` − `tsea` +0.13 K; plus 1,086 sub-freezing cells raised to 273 K) |
+| Under ice (live < 273 K) | 9,278 | mean +9.2 K, max 37 K |
+| Filled coast cells, GEFS land 5–20% | 614 | mean \|Δ\| 0.7 K vs own `tref` |
+| Filled coast cells, GEFS land 20–50% | 767 | mean \|Δ\| 1.7 K |
+| Filled coast cells, GEFS land > 50% | 1,276 | mean \|Δ\| 4.3 K, max 23 K |
+| ICEFRAC on land | 203 | max 0.87 → 0 |
+
+After the fix, 5 ocean points are above 305.3 K (max 305.43 K, warm pool).
+
+The coast threshold (`coast_tol=0.05`) is conservative. At 0.2, 614 more cells would keep their own GEFS value (about 0.7 K difference).
+
+Data availability:
+- Kirsten's scratch has CESM run years 2000–2002, 2025 and 2026 only; 2003–2021 have been purged.
+- No 2027 file exists. Forecasts that end in 2027 (inits from 2026-12-03) cannot be built from this folder, in either pipeline.
