@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from aiwq.forcing import build_forcing, cesm_at, fill_from_neighbours, ocean_sst
+from aiwq.forcing import available_year, build_forcing, cesm_at, fill_from_neighbours, ocean_sst
 
 
 def test_fill_reaches_inner_points_and_wraps_longitude():
@@ -84,3 +84,47 @@ def test_grid_mismatch_is_an_error(tmp_path):
     ).to_netcdf(tmp_path / "ic.nc")
     with pytest.raises(ValueError, match="grid"):
         build_forcing("2026-10-22", tmp_path / "ic.nc", str(tmp_path / "cesm_{year}.nc"), steps=2)
+
+
+def _full_year(path, year, co2_start=400e-6, co2_per_year=3e-6, nan_until=0):
+    """A noleap 6-hourly CESM year: SOLIN = step index, co2 rising linearly, optional leading NaNs."""
+    times = xr.date_range(f"{year}-01-01", periods=1460, freq="6h", calendar="noleap", use_cftime=True)
+    steps = np.arange(1460.0)
+    shape = (1460, 2, 3)
+    solin = np.broadcast_to(steps[:, None, None], shape).copy()
+    co2 = np.broadcast_to((co2_start + co2_per_year * steps / 1460)[:, None, None], shape).copy()
+    solin[:nan_until] = np.nan
+    xr.Dataset(
+        {
+            "SOLIN": (("time", "latitude", "longitude"), solin),
+            "co2vmr_3d": (("time", "latitude", "longitude"), co2),
+            "SST": (("time", "latitude", "longitude"), np.full(shape, 290.0)),
+        },
+        coords={"time": times, "latitude": [-45.0, 45.0], "longitude": [0.0, 120.0, 240.0]},
+    ).to_netcdf(path)
+
+
+def test_missing_year_falls_back_and_extends_co2(tmp_path):
+    _full_year(tmp_path / "cesm_2026.nc", 2026)
+    assert available_year(str(tmp_path / "cesm_{year}.nc"), 2027) == 2026
+    times = pd.date_range("2026-12-31T12", periods=4, freq="6h")  # 31 Dec 12Z, 18Z; 1 Jan 2027 00Z, 06Z
+    notes = []
+    out = cesm_at(times, str(tmp_path / "cesm_{year}.nc"), ("SOLIN", "co2vmr_3d"), notes)
+    np.testing.assert_array_equal(out["SOLIN"][:, 0, 0], [1458, 1459, 0, 1])  # 2027 reuses 2026's 1 Jan
+    co2 = out["co2vmr_3d"][:, 0, 0]
+    np.testing.assert_allclose(co2[2], 403e-6, rtol=1e-9)  # 2026's 1 Jan + one year of increase
+    assert 0 < co2[2] - co2[1] < 1e-8  # continuous across the year boundary
+    assert notes == ["2027 <- 2026 (co2vmr_3d + 3.000e-06)"]
+
+
+def test_nan_in_selected_values_raises(tmp_path):
+    _full_year(tmp_path / "cesm_2025.nc", 2025, nan_until=1400)  # like the live 2025 file: mostly NaN
+    with pytest.raises(ValueError, match="SOLIN is NaN"):
+        cesm_at(pd.date_range("2025-10-22", periods=2, freq="6h"), str(tmp_path / "cesm_{year}.nc"), ("SOLIN",))
+    out = cesm_at(pd.date_range("2025-12-31T12", periods=2, freq="6h"), str(tmp_path / "cesm_{year}.nc"), ("SOLIN",))
+    np.testing.assert_array_equal(out["SOLIN"][:, 0, 0], [1458, 1459])
+
+
+def test_no_file_in_range_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        available_year(str(tmp_path / "cesm_{year}.nc"), 2027, max_back=2)

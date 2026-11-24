@@ -1,7 +1,11 @@
 """Dynamic forcing for one AIWQ initialization: SOLIN, SST, ICEFRAC and co2vmr_3d on the CAM grid, 6-hourly.
 
 * ``SOLIN`` and ``co2vmr_3d`` come from the CESM run file of the matching year, matched by month, day and hour
-  (the run uses a noleap calendar; 29 February takes 28 February's values).
+  (the run uses a noleap calendar; 29 February takes 28 February's values). If that year's file does not exist,
+  the latest earlier year is used instead: SOLIN (and the land mask) as they are, since they change by ~0.03% a
+  year, and co2vmr_3d raised by the source year's own annual increase per year of difference (~3 ppm/yr in
+  2026). Substitutions are recorded in the ``cesm_year_substitutions`` attribute. NaN in the selected values
+  raises (the 2025 file is mostly NaN).
 * ``SST`` and ``ICEFRAC`` are the GEFS control member's initial values, held fixed for the whole forecast
   (decision A, 2026-11-24), written with the training data's conventions:
 
@@ -20,6 +24,7 @@
 """
 
 import argparse
+import os
 
 import numpy as np
 import pandas as pd
@@ -81,19 +86,55 @@ def ocean_sst(tref, gefs_landfrac, gefs_icefrac, cesm_land, coast_tol=0.05):
     return sst, int(coastal.sum())
 
 
-def cesm_at(times, cesm_template, variables=CESM_VARIABLES):
-    """Values of ``variables`` from the CESM run (noleap) at each Gregorian time, matched by (month, day, hour)."""
+def available_year(cesm_template, year, max_back=10):
+    """The requested year if its CESM file exists, else the latest earlier year that does."""
+    for candidate in range(year, year - max_back - 1, -1):
+        if os.path.exists(cesm_template.format(year=candidate)):
+            return candidate
+    raise FileNotFoundError(f"no CESM file for {year} or the {max_back} years before: {cesm_template}")
+
+
+def co2_annual_increase(ds, name="co2vmr_3d", steps_per_year=1460):
+    """Annual increase of the (spatially uniform) CO2 mixing ratio from the first and last times of one run year."""
+    n = ds.sizes["time"]
+    ends = ds[name].isel(time=[0, n - 1]).mean(("latitude", "longitude")).values
+    if np.isnan(ends).any():
+        raise ValueError(f"{name} is NaN at the start or end of the source year; cannot extrapolate CO2")
+    return float(ends[1] - ends[0]) / ((n - 1) / steps_per_year)
+
+
+def cesm_at(times, cesm_template, variables=CESM_VARIABLES, substitutions=None):
+    """Values of ``variables`` from the CESM run (noleap) at each Gregorian time, matched by (month, day, hour).
+
+    A missing year's file is replaced by the latest earlier year (see the module docstring); each replacement is
+    appended to ``substitutions`` if a list is given.
+    """
     pieces = {v: [] for v in variables}
     for year, group in pd.Series(times, index=times).groupby(times.year):
-        ds = _open(cesm_template.format(year=year))
+        source = available_year(cesm_template, year)
+        path = cesm_template.format(year=source)
+        ds = _open(path)
         index = {(t.month, t.day, t.hour): i for i, t in enumerate(ds["time"].values)}
         rows = []
         for t in group.index:
             month, day = (2, 28) if (t.month, t.day) == (2, 29) else (t.month, t.day)
             rows.append(index[(month, day, t.hour)])
         sub = ds[list(variables)].isel(time=rows).load()
+        values = {v: sub[v].values for v in variables}
+        if source != year:
+            note = f"{year} <- {source}"
+            if "co2vmr_3d" in values:
+                increase = co2_annual_increase(ds)
+                values["co2vmr_3d"] = values["co2vmr_3d"] + increase * (year - source)
+                note += f" (co2vmr_3d + {increase * (year - source):.3e})"
+            if substitutions is not None:
+                substitutions.append(note)
         for v in variables:
-            pieces[v].append(sub[v].values)
+            if np.isnan(values[v]).any():
+                raise ValueError(
+                    f"{v} is NaN at {int(np.isnan(values[v]).any(axis=(1, 2)).sum())} requested times in {path}"
+                )
+            pieces[v].append(values[v])
     return {v: np.concatenate(pieces[v]) for v in variables}
 
 
@@ -106,7 +147,8 @@ def build_forcing(init, ic_path, cesm_template, steps=129, timestep="6h", coast_
     with _open(cesm_template.format(year=times[0].year)) as first:
         if not (np.allclose(first["latitude"].values, lat) and np.allclose(first["longitude"].values, lon)):
             raise ValueError("CESM forcing grid does not match the IC grid")
-    cesm = cesm_at(times, cesm_template, (*CESM_VARIABLES, "SST"))
+    substitutions = []
+    cesm = cesm_at(times, cesm_template, (*CESM_VARIABLES, "SST"), substitutions)
     cesm_land = np.isclose(cesm["SST"][0], LAND_FILL)
     sst, n_filled = ocean_sst(ic["tref"].values, ic["LANDFRAC"].values, ic["ICEFRAC"].values, cesm_land, coast_tol)
     ice = np.clip(ic["ICEFRAC"].values, 0.0, 1.0)
@@ -128,7 +170,12 @@ def build_forcing(init, ic_path, cesm_template, steps=129, timestep="6h", coast_
         coastal_cells_filled=n_filled,
     )
     ds["ICEFRAC"].attrs.update(note="GEFS c00 fice at init held fixed, clipped to [0, 1], 0 on land")
-    ds.attrs.update(init=str(times[0]), ic=str(ic_path), cesm_template=cesm_template)
+    ds.attrs.update(
+        init=str(times[0]),
+        ic=str(ic_path),
+        cesm_template=cesm_template,
+        cesm_year_substitutions="; ".join(substitutions) or "none",
+    )
     return ds
 
 
@@ -166,6 +213,7 @@ def summary(ds):
         f"SST below {SST_FLOOR} K: {int((sst < SST_FLOOR).sum())}",
         f"ICEFRAC on land: max {ice[0][land].max():.3f}; ICEFRAC range {ice.min():.2f}..{ice.max():.2f}",
         f"coastal cells filled from neighbours: {ds['SST'].attrs['coastal_cells_filled']}",
+        f"CESM year substitutions: {ds.attrs.get('cesm_year_substitutions', 'none')}",
     ]
 
 
