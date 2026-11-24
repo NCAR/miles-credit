@@ -360,4 +360,36 @@ Reading:
 - Each arm is also shifted relative to the CESM climatology:
   - ep69 is too dry (35% in the lowest pr quintile against 17% observed), but gets the high-pressure week's MSLP best.
   - ep88 puts too much weight on low MSLP.
-- Next: the spread study (how much the members actually diverge), a calibration check (blending with climatology), week 4, and more inits.
+- Next: week 4 and more inits. The spread study below rules out "members do not diverge" as the cause of the overconfidence.
+
+## Spread study: GEFS vs RP perturbations (epoch 69, 2026-10-22)
+
+`aiwq.spread` (`pbs/spread.pbs`, ~1 min on 8 cores). Spread = sqrt of the area-weighted global mean ensemble variance of daily means. Chart: `figs/spread_ep69_20261022.png`; CSVs in `$W/spread/20261022/ep69_fp32/`.
+
+Initial spread (global RMS):
+
+| | GEFS, 31 parents | RP around c00, 11 |
+|---|---|---|
+| U column mean (m/s) | 0.99 | 1.81 |
+| T column mean (K) | 0.34 | 0.70 |
+| Qtot column mean (g/kg) | 0.13 | 0.13 |
+| PS (hPa) | 0.33 | 1.58 |
+
+Spread vs lead day (selected):
+
+| | day 1 | day 7 | day 14 | day 21 | day 28 |
+|---|---|---|---|---|---|
+| Z500 (m), GEFS 11 unperturbed | 2.9 | 18.8 | 48.8 | 66.5 | 68.3 |
+| Z500 (m), RP around c00 | 17.9 | 43.7 | 62.8 | 67.0 | 71.5 |
+| Z500 (m), all 341 | 16.7 | 44.2 | 61.3 | 67.2 | 70.9 |
+| T850 (K), GEFS 11 unperturbed | 0.20 | 0.96 | 2.23 | 2.82 | 2.95 |
+| T850 (K), RP around c00 | 0.67 | 2.01 | 2.66 | 2.91 | 2.95 |
+| Precip (mm/day), GEFS 11 unperturbed | 1.15 | 2.98 | 4.76 | 5.11 | 5.13 |
+| Precip (mm/day), RP around c00 | 1.65 | 4.13 | 5.12 | 5.04 | 4.96 |
+
+Reading:
+- The ±0.15 RP perturbations are about 2× the GEFS initial spread in winds and temperature and 5× in PS. Day-1 Z500 spread is about 6× larger.
+- Spread grows quickly in both. By about day 20, every member set reaches the same level (Z500 ~70 m, T850 ~3 K, 2-m T ~1.9 K, precip ~5 mm/day) and stays there through week 4.
+- In weeks 3–4, 11 GEFS members, 11 RP copies of one GEFS member and all 341 members have the same spread. The perturbation type does not matter for weeks 3–4 spread.
+- So the week-3 overconfidence is not because the members fail to diverge. More likely, the model's saturated spread for weekly means is narrower than the CESM climatology behind the thresholds, or the ensemble as a whole is shifted (see the bias in the quintile table above). This corrects the earlier guess that slow growth was the cause.
+- Still untested: comparing the saturated spread of weekly means with the spread in the 20-yr CESM threshold climatology.
