@@ -92,13 +92,27 @@ Found on `main` but not used by this pipeline (commit if wanted):
 | Epoch-69 training data | `/glade/campaign/cisl/aiml/credit/cesm_exercise/data/b.e21.CREDIT_climate_branch_1980_YYYY_zmdata_ERA5scaled_zmdata_Qtot.zarr` |
 | Epoch-88 mean/std | `/glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/{mean,std}_6h_1980_Coupled_2000_2012_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc` |
 
+## Casper setup
+
+- Clone: `/glade/work/cbecker/miles-credit-aiwq`, on branch `aiwq-gen2`. Updates arrive as thin git bundles in `/glade/derecho/scratch/cbecker/aiwq_gen2/bundles/` (`git pull --ff-only <bundle> aiwq-gen2`).
+- Env: `/glade/work/cbecker/conda-envs/credit-aiwq` (7.8 GB). Built in this order:
+  1. conda-forge `python=3.12 esmpy xesmf`
+  2. `torch==2.11.*` from the cu126 index
+  3. `pip install -e .`, then `-e climate/camulator_gen2 --no-deps` and `-e climate/aiwq --no-deps`, then pytest
+  4. `torchvision==0.26.0+cu126` from the cu126 index (`--no-deps --force-reinstall`)
+- Step 4 is needed because `-e .` pulls torchvision 0.26.0 from PyPI, and that build fails with `operator torchvision::nms does not exist`.
+- pip reports missing optional dependencies for marimo, fastapi and herbie-data. This pipeline uses none of them.
+- Put the conda and pip caches under `/glade/derecho/scratch/cbecker/aiwq_gen2/`, because `/glade/work/cbecker` is 92% full.
+
 ## Progress
 
 - [x] Audit and plan (2026-11-24)
 - [x] Base fixes, 5 commits on `fix/gefs-cam-init`
 - [x] `aiwq-gen2` worktree and package scaffold
-- [ ] Casper clone `/glade/work/cbecker/miles-credit-aiwq` and env `/glade/work/cbecker/conda-envs/credit-aiwq`
-- [ ] Gate: epochs 69 and 88 load strictly in gen2
+- [x] Casper clone and `credit-aiwq` env
+- [x] Gate: both checkpoints load strictly into gen2 `camulator` (`python -m aiwq.check_checkpoint`), 2074 tensors each:
+  - epoch 88: 875,503,404 values
+  - epoch 69: 875,545,562 values (2 more diagnostic output channels)
 - [ ] Port check: gen2 + epoch 88 from the old 2026-10-22 inputs reproduces the old member-001 output
 - [ ] ICs (`ics.py`), forcing (`forcing.py`), batched driver (`rollout.py`), products (`products.py`), scoring (`score.py`)
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
