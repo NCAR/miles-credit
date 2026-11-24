@@ -393,3 +393,18 @@ Reading:
 - In weeks 3–4, 11 GEFS members, 11 RP copies of one GEFS member and all 341 members have the same spread. The perturbation type does not matter for weeks 3–4 spread.
 - So the week-3 overconfidence is not because the members fail to diverge. More likely, the model's saturated spread for weekly means is narrower than the CESM climatology behind the thresholds, or the ensemble as a whole is shifted (see the bias in the quintile table above). This corrects the earlier guess that slow growth was the cause.
 - Still untested: comparing the saturated spread of weekly means with the spread in the 20-yr CESM threshold climatology.
+
+## Calibration check: blending with climatology (2026-10-22, week 3)
+
+`aiwq.calibrate` replaces each product with α·p + (1 − α)·0.2 and rescores it (~4.5 min on the login node; CSV `$W/products/20261022/calibration_week3.csv`). At α = 1 it reproduces the RPSS table above. The best α is fitted on the week it scores, so it is an in-sample upper bound.
+
+| RPSS | live α=1 | best α | ep88 α=1 | best α | ep69 α=1 | best α |
+|---|---|---|---|---|---|---|
+| mslp | −0.124 | +0.030 (0.3) | −0.349 | 0 (0) | +0.127 | **+0.160 (0.7)** |
+| pr | −0.233 | 0 (0) | −0.224 | 0 (0) | −0.342 | 0 (0) |
+| tas | −0.315 | +0.001 (0.1) | −0.420 | 0 (0) | −0.328 | +0.007 (0.1) |
+
+Reading:
+- For pr and tas, shrinking toward climatology never gets above zero for any arm: RPSS falls steadily as α rises from 0. With these probabilities, this week has no usable signal for pr or tas. The problem is where the probability sits, not only how sharp it is.
+- For mslp, epoch 69 has a real signal. Shrinking it by 30% raises RPSS from +0.127 to +0.160. The live forecast only gets to +0.03, and epoch 88 has none.
+- One week of one init; an α worth using would have to be fitted on many inits.
