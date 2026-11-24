@@ -117,7 +117,9 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - [x] ICs for 2026-10-22 (`aiwq.ics`, `pbs/build_ics.pbs`; see below)
 - [x] Forcing for 2026-10-22 (`aiwq.forcing`; see below)
 - [x] Batched driver (`aiwq.rollout`), gate and profile (see below)
-- [ ] Production job script, products (`products.py`), scoring (`score.py`)
+- [x] Ensemble job array (`pbs/ensemble.pbs`); 2026-10-22 epoch-88 and epoch-69 FP32 ensembles submitted on V100s
+- [x] Products (`aiwq.products`; see below)
+- [ ] Scoring (`score.py`) against the official AIWQ weekly obs
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -269,3 +271,26 @@ Full ensemble (341 × 128 = 43,648 member-steps) at these rates:
 | TF32 on | ~1.8 h | ~28 min |
 
 Live pipeline for comparison: ~6–10 h.
+
+## Products (phase 6, 2026-11-24)
+
+How the 20-year CESM thresholds were made (`/glade/work/jaye/aiwq/5_category_edges_weekly.ipynb`; the AIWQ package's `complete_20yr_quintiles`):
+- **Day D** = valid times D 06Z .. D+1 00Z (`resample(time="D", closed="right")`).
+- **Week** = the 7 days from its Monday (`rolling(7).shift(-6)`, labelled by the Monday).
+- **tas** = daily-mean TREFHT.
+- **pr** = daily sum of PRECT, in mm.
+- **mslp** = CAM `cpslec` on daily-mean PS and daily-mean level-31 T. The pressure is taken at the level nearest 150 m above ground, which is level 30 at every point on 2010 CESM daily means. Against CESM's own PSL this is −9 Pa mean, 42 Pa RMS.
+- The thresholds came from the CESM run years in `S2Socnlndatm_MLdata`. Those are now mostly purged, and the 2026 file has only forcing fields (its state variables are NaN).
+
+`aiwq.products build --ensemble ...` follows those definitions exactly:
+- weekly TREFHT mean;
+- PRECT × 4 × 1000 summed over the 7 daily means;
+- MSLP from `PS_daily` and `T_bottom_daily` with `mslp_cam` (matches the thresholds' function to 4e-4 Pa);
+- then quintile probabilities and the live xESMF bilinear 1.5° regrid.
+
+The live products differed from the thresholds:
+- pr summed 31 steps (week 3) and 29 steps (week 4);
+- tas and mslp windows ran 6 h early (Monday 00Z .. Sunday 18Z);
+- mslp was a 6-hourly ECMWF-style reduction averaged, not CAM's formula on daily means.
+
+Gate (`pbs/products_gate.pbs`): `--live-dir` rebuilds the 2026-10-22 products from the 43,648 live per-step files with the live windows. All 6 files are identical to the submitted ones (max |Δ| 0.0, 0 of 145,200 points), in 4 minutes on 16 cores. The 6 products tests also pass on Casper, including the regrid test, which needs xESMF.

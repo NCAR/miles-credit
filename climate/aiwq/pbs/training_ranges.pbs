@@ -3,7 +3,7 @@
 #PBS -N aiwq-training-ranges
 #PBS -A NAML0001
 #PBS -q casper
-#PBS -l select=1:ncpus=16:mem=64GB
+#PBS -l select=1:ncpus=16:mem=128GB
 #PBS -l walltime=00:45:00
 #PBS -j oe
 #PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/training_ranges.log
