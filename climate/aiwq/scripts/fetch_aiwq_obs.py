@@ -84,7 +84,8 @@ def main(argv=None):
     if args.land_sea_mask:
         shutil.copyfile(args.land_sea_mask, os.path.join(args.out_dir, LAND_SEA_MASK))
         print(f"copied  land-sea mask from {args.land_sea_mask}")
-    password = getpass.getpass("AIWQ team token (not echoed or stored): ")
+    password = getpass.getpass("AIWQ team token (not echoed or stored): ").strip()
+    print(f"(read {len(password)} characters; a terminal can cut pasted input near 4096)")
     if not args.land_sea_mask:
         fetch("land-sea mask", LAND_SEA_MASK, red.retrieve_land_sea_mask, credential=password)
     for monday in week_mondays(args.init, args.weeks):
