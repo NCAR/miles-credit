@@ -119,7 +119,8 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - [x] Batched driver (`aiwq.rollout`), gate and profile (see below)
 - [x] Ensemble job array (`pbs/ensemble.pbs`); 2026-10-22 epoch-88 and epoch-69 FP32 ensembles submitted on V100s
 - [x] Products (`aiwq.products`; see below)
-- [ ] Scoring (`score.py`) against the official AIWQ weekly obs
+- [x] Scoring code (`aiwq.score`) and obs download script (`scripts/fetch_aiwq_obs.py`); see below
+- [ ] Download the official obs (user, with the team credential), build products for both ensembles, score
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -294,3 +295,30 @@ The live products differed from the thresholds:
 - mslp was a 6-hourly ECMWF-style reduction averaged, not CAM's formula on daily means.
 
 Gate (`pbs/products_gate.pbs`): `--live-dir` rebuilds the 2026-10-22 products from the 43,648 live per-step files with the live windows. All 6 files are identical to the submitted ones (max |Δ| 0.0, 0 of 145,200 points), in 4 minutes on 16 cores. The 6 products tests also pass on Casper, including the regrid test, which needs xESMF.
+
+## Scoring (phase 7 setup, 2026-11-24)
+
+Competition scoring, from AI_WQ_package 3.29 `forecast_evaluation`:
+- `conditional_obs_probs(obs, obs_quintile_bounds)` turns each week's observation into its observed category, using the observed 20-year quintile climatology.
+- `work_out_RPSS(fc_probs, obs_probs, variable, land_sea_mask)` gives RPSS against climatological 0.2 probabilities.
+- tas and pr are scored over land only (mask ≥ 0.5); mslp everywhere. Global means are latitude-weighted with normalized cos(lat).
+- Forecasts are categorized with the CESM model climatology; observations with the observed climatology.
+
+`scripts/fetch_aiwq_obs.py` is the user's step:
+- It downloads, for each forecast week's Monday, the weekly obs and the observed quintile climatology for tas, pr and mslp, plus the land–sea mask, using the package's own functions.
+- It prompts for the team credential and never stores it.
+- It must run in an env with ECMWF's `sites-toolkit` (internal git, not on PyPI). Kirsten's `AIWQ2025` env has it:
+
+  ```
+  module load conda; conda activate /glade/work/kjmayer/conda-envs/AIWQ2025
+  python /glade/work/cbecker/miles-credit-aiwq/climate/aiwq/scripts/fetch_aiwq_obs.py --init 2026-10-22 --out-dir /glade/derecho/scratch/cbecker/aiwq_gen2/obs/20261022
+  ```
+
+  For 2026-10-22 the weeks start 26 Oct, 2 Nov, 9 Nov and 16 Nov.
+- Beware: a PyPI package named `sites` exists and is unrelated. Do not install it.
+
+`aiwq.score` (credit-aiwq env, which now has `ai_wq_package` 3.29 `--no-deps` and dask):
+- reads those files as the package's download functions do;
+- puts each product file on the obs grid (products run south→north, obs north→south);
+- tabulates RPSS per arm × variable × week.
+- Tests cover a perfect forecast (1), a climatological forecast (0) and grid orientation.
