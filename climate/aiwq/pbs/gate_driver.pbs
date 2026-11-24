@@ -28,7 +28,7 @@ G=$W/gate/20261022_ep69
 rm -rf $G $W/ensembles/20261022_00/gate
 mkdir -p $G
 
-python -m aiwq.rollout "${COMMON[@]}" --tag gate --members 1-3,12 --batch-size 4 --save-ics $G/ics || exit 1
+python -m aiwq.rollout "${COMMON[@]}" --tag gate --members 1-3,12 --batch-size 4 --tf32 off --save-ics $G/ics || exit 1
 for m in 001 002 003 012; do
     python -m aiwq.stock -c $CFG --ic $G/ics/member_$m.nc --forcing $W/forcing/cam_forcing_20261022.nc \
         --init $INIT --forecast-length 2d --save-dir $G/stock/member_$m > $G/stock_$m.log 2>&1 || { echo "stock $m failed"; tail -20 $G/stock_$m.log; exit 1; }

@@ -11,8 +11,9 @@ a PBS job array) and runs them ``--batch-size`` at a time through the stock gen2
 * ``aiwq.outputs.EnsembleAccumulator`` keeps 6-hourly and daily-mean fields on the device, and each batch is
   appended to ``{out-dir}/{YYYYmmdd_HH}/{tag}/part_{rank:03d}.zarr``.
 
-TF32 is off unless ``--tf32 on``. ``--save-ics DIR`` writes each member's realized IC (for checking against
-single-member stock runs).
+TF32 is on by default (production; it speeds up Ampere and newer GPUs and does nothing on V100s). Gates and
+verification runs pass ``--tf32 off`` (strict FP32, comparable with ``aiwq.stock``). ``--save-ics DIR`` writes
+each member's realized IC (for checking against single-member stock runs).
 
     torchrun --nproc-per-node 4 -m aiwq.rollout -c climate/aiwq/configs/aiwq_ep69.yml --init 2026-10-22 \\
         --ic-dir .../ics/gefs.20261022/00 --forcing .../forcing/cam_forcing_20261022.nc --out-dir .../ensembles \\
@@ -179,7 +180,9 @@ def main(argv=None):
     parser.add_argument("--members", default="all", help="'all' or e.g. 1-11,23")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--forecast-length", default="32d")
-    parser.add_argument("--tf32", choices=["off", "on"], default="off")
+    parser.add_argument(
+        "--tf32", choices=["off", "on"], default="on", help="TF32 matmul/conv (no effect on V100); off for verification"
+    )
     parser.add_argument("--array-index", type=int)
     parser.add_argument("--array-size", type=int)
     parser.add_argument("--save-ics", help="directory for each member's realized IC")

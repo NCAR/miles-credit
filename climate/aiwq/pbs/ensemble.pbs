@@ -5,7 +5,7 @@
 #
 #   qsub -J 0-7 -v MODEL=ep69,INIT=2026-10-22,NTASK=8,TF32=off climate/aiwq/pbs/ensemble.pbs
 #
-# Verification runs use TF32=off (strict FP32, comparable with the gates); production uses TF32=on.
+# TF32 defaults to on (production). Verification runs pass TF32=off (strict FP32, comparable with the gates).
 # V100s are the default (L40s throttle on long runs); override with qsub -l select=...:gpu_type=h100.
 # V100 (FP32; V100s have no TF32): 0.432 s per member-step at batch 8, so 8 tasks take ~45 min.
 # Needs the ICs (pbs/build_ics.pbs) and forcing (python -m aiwq.forcing) for the init.
@@ -19,7 +19,7 @@
 
 set -euo pipefail
 : "${MODEL:?pass -v MODEL=ep69|ep88}" "${INIT:?pass -v INIT=YYYY-MM-DD}" "${NTASK:?pass -v NTASK=<array size>}"
-TF32=${TF32:-off}
+TF32=${TF32:-on}
 BATCH=${BATCH:-8}
 PRECISION=$([ "$TF32" = on ] && echo tf32 || echo fp32)
 module load conda
