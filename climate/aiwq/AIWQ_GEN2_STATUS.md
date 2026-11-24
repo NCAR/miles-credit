@@ -147,6 +147,7 @@ Practical notes:
 
 How they were built:
 - `python -m aiwq.ics`, run by `pbs/build_ics.pbs` with `-v INIT=2026-10-22`. All 31 members took 1 min 40 s with 8 workers on one Casper CPU node.
+  - The job used 134 GB of its 160 GB request, about 16 GB per worker. Raise `mem` before adding workers.
 - Output: `/glade/derecho/scratch/cbecker/aiwq_gen2/ics/gefs.20261022/00/gefs_cam_{member}.nc`, 633 MB in total.
 - Each file holds U, V, T, Qtot (32 levels), PS and TREFHT, plus TS (`tsea`), `tref`, ICEFRAC and LANDFRAC for the forcing step.
 - Qtot is clipped to `[0, max]` per level. The maxima come from `aiwq.training_ranges`: every 29th step of the 1980–2014 training zarrs, 1,785 samples, written to `.../training_ranges/training_range_qtot.nc`.
