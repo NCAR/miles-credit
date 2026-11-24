@@ -120,7 +120,11 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - [x] Ensemble job array (`pbs/ensemble.pbs`); 2026-10-22 epoch-88 and epoch-69 FP32 ensembles submitted on V100s
 - [x] Products (`aiwq.products`; see below)
 - [x] Scoring code (`aiwq.score`) and obs download script (`scripts/fetch_aiwq_obs.py`); see below
-- [ ] Download the official obs (user, with the team credential), build products for both ensembles, score
+- [x] Both 2026-10-22 FP32 ensembles complete: 341 members each, epoch 88 and epoch 69, V100 job arrays.
+- [x] Products built for both ensembles.
+- [x] Official obs downloaded through ecbox with the team's Branca token. Week 4 obs (16–22 Nov) were not yet published on 2026-11-24.
+- [x] Week-3 scores (see below).
+- [ ] Week 4 once its obs are published; perturbation study; more inits.
 - [ ] Evaluation on 2026-10-22: old vs gen2 + epoch 88 vs gen2 + epoch 69; perturbation study
 
 ## Port check result (phase 2, 2026-11-24)
@@ -322,3 +326,38 @@ Competition scoring, from AI_WQ_package 3.29 `forecast_evaluation`:
 - puts each product file on the obs grid (products run south→north, obs north→south);
 - tabulates RPSS per arm × variable × week.
 - Tests cover a perfect forecast (1), a climatological forecast (0) and grid orientation.
+
+## Obs download notes (2026-11-24)
+
+- `ftp.ecmwf.int:21` is unreachable from every network tried: the Casper login node, an HTC node, a V100 node, and the user's Mac.
+- ecbox (`sites.ecmwf.int:443`) is reachable from all of them. It needs the team's **Branca token**: a 142-character token, different from the credential in the live scripts, which ecbox rejects with "Not a Branca token".
+- `fetch_aiwq_obs.py` therefore skips FTP by default, resumes, and copies Kirsten's local land–sea mask (the same competition file).
+- Files are in `/glade/derecho/scratch/cbecker/aiwq_gen2/obs/20261022/`.
+
+## First scores: 2026-10-22 init, week 3 (9–15 Nov)
+
+RPSS (`aiwq.score`, competition functions; tas and pr over land):
+
+| | live (as submitted) | gen2 + ep88 | gen2 + ep69 |
+|---|---|---|---|
+| mslp | −0.124 | −0.349 | **+0.127** |
+| pr | −0.233 | −0.224 | −0.342 |
+| tas | −0.315 | −0.420 | −0.328 |
+
+Area-weighted mean quintile probability (bins 1→5) against the observed category frequency, week 3:
+
+| | observed | live | ep88 | ep69 |
+|---|---|---|---|---|
+| tas | .11 .15 .18 .21 .35 | .20 .15 .17 .20 .28 | .24 .14 .16 .19 .27 | .22 .14 .16 .19 .30 |
+| pr | .17 .18 .20 .22 .23 | .28 .16 .17 .18 .21 | .26 .16 .17 .18 .23 | .35 .15 .15 .16 .19 |
+| mslp | .16 .15 .13 .12 .44 | .26 .17 .16 .16 .25 | .31 .18 .15 .15 .22 | .17 .17 .16 .18 .32 |
+
+The mean of the largest quintile probability is 0.41–0.52 in every arm.
+
+Reading:
+- One week of one init is very noisy, and there is no consistent improvement yet.
+- All arms are overconfident: about half the probability lands on one quintile at week 3, so RPSS is negative almost everywhere. This is consistent with the slow small-perturbation growth seen in the port check.
+- Each arm is also shifted relative to the CESM climatology:
+  - ep69 is too dry (35% in the lowest pr quintile against 17% observed), but gets the high-pressure week's MSLP best.
+  - ep88 puts too much weight on low MSLP.
+- Next: the spread study (how much the members actually diverge), a calibration check (blending with climatology), week 4, and more inits.
