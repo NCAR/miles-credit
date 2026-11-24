@@ -102,8 +102,6 @@ postblocks:
           - CESM/diagnostic/2d/FLNT
           - CESM/diagnostic/2d/SHFLX
           - CESM/diagnostic/2d/LHFLX
-        scaler_params:
-          channels_last: False
     tracer_fixer:
       type: tracer_fixer
       args:
@@ -190,6 +188,16 @@ model:
     mode: earth
     pad_lat: [48, 48]
     pad_lon: [48, 48]
+
+# Inference only. `credit check` requires these training sections; they are not used by the rollout.
+trainer:
+  type: gen2
+  parallelism:
+    data: none
+    tensor: 1
+    domain: 1
+loss:
+  training_loss: mse
 
 inference:
   run_mode: single
