@@ -3,7 +3,7 @@
 #  1. aiwq.rollout runs members 1, 2, 3, 12 as one batch of 4 for 8 steps and saves their realized ICs.
 #  2. aiwq.stock runs the stock rollout_gen2 on each saved IC (batch 1).
 #  3. aiwq.gate compares the two.
-#  4. Benchmark: members 1-16, 8 steps, batch sizes 1, 4, 8, 16 (a failure, e.g. out of memory, is logged).
+#  4. Profile: batch 1 and 8, TF32 off and on; time per step in model, pre/postblocks and output.
 # Before submitting: models/ep69/checkpoint.pt -> epoch 69 (read only).
 #PBS -N aiwq-gate-driver
 #PBS -A NAML0001
@@ -36,7 +36,12 @@ done
 python -m aiwq.gate --driver $W/ensembles/20261022_00/gate/part_000.zarr --stock-dir $G/stock --init $INIT \
     --members 1 2 3 12 --csv $G/gate.csv
 
-for B in 1 4 8 16; do
-    rm -rf $W/ensembles/20261022_00/bench_b$B
-    python -m aiwq.rollout "${COMMON[@]}" --tag bench_b$B --members 1-16 --batch-size $B 2>&1 | grep -E "members \[|Error|error|done" || echo "batch size $B failed"
+# Profile: where the time goes per step, batch 1 and 8, TF32 off and on.
+for TF in off on; do
+    for spec in "1 1-2" "8 1-8"; do
+        set -- $spec
+        rm -rf $W/ensembles/20261022_00/prof_b$1_tf32$TF
+        python -m aiwq.rollout "${COMMON[@]}" --tag prof_b$1_tf32$TF --members $2 --batch-size $1 --tf32 $TF --profile 2>&1 \
+            | grep -E "members \[|Error|error" || echo "profile B=$1 tf32=$TF failed"
+    done
 done

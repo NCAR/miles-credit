@@ -96,6 +96,41 @@ def make_dataset(conf, init, n_steps):
     return MultiSourceDataset(data_conf, return_target=False)
 
 
+def forcing_keys(init, n_steps, timestep):
+    """Dataset keys of the forcing-only batches, as the stock sampler builds them: (init + step * dt, step).
+
+    The timestamp selects the forcing; the step index only tells the dataset to skip the IC fields.
+    """
+    dt = pd.Timedelta(timestep)
+    return [(pd.Timestamp(init) + step * dt, step) for step in range(1, n_steps)]
+
+
+class StepTimer:
+    """Wall time per named phase, synchronising the device so GPU work is attributed to the right phase."""
+
+    def __init__(self, device):
+        self.device, self.totals, self._start = device, {}, {}
+
+    def _sync(self):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
+    def pre(self, name):
+        self._sync()
+        self._start[name] = time.perf_counter()
+
+    def post(self, name):
+        self._sync()
+        self.totals[name] = self.totals.get(name, 0.0) + time.perf_counter() - self._start.pop(name)
+
+    def hook(self, module, name):
+        module.register_forward_pre_hook(lambda *_: self.pre(name))
+        module.register_forward_hook(lambda *_: self.post(name))
+
+    def report(self, n_steps):
+        return ", ".join(f"{k} {v / n_steps:.3f}" for k, v in sorted(self.totals.items(), key=lambda kv: -kv[1]))
+
+
 def perturbed_sample(sample, rp, weight, qtot_max):
     """Copy of an IC sample with ``weight`` x ``rp`` added to its prognostic fields (physical units)."""
     if weight == 0:
@@ -150,6 +185,7 @@ def main(argv=None):
     parser.add_argument("--save-ics", help="directory for each member's realized IC")
     parser.add_argument("--rp-root", default=None, help="override the RP file root")
     parser.add_argument("--device", default=None, help="override the device (default cuda:LOCAL_RANK, else cpu)")
+    parser.add_argument("--profile", action="store_true", help="time model, pre/postblocks and output per step")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -185,6 +221,13 @@ def main(argv=None):
     rollout_postblocks = build_postblocks(conf, phase="post_rollout")
     model = load_model_for_inference(conf, device)
     model.eval()
+    timer = StepTimer(device) if args.profile else None
+    if timer:
+        timer.hook(model, "model")
+        for name, block in step_preblocks.items():
+            timer.hook(block, f"pre:{name}")
+        for name, block in step_postblocks.items():
+            timer.hook(block, f"post:{name}")
 
     table = member_table(init)
     members = shard(parse_members(args.members, table.index), rank, world_size)
@@ -208,7 +251,7 @@ def main(argv=None):
 
     first = table.loc[members[0], "gefs"] if members else "c00"
     parent_sample(first)
-    forcing = [datasets[first][(init, step)] for step in range(1, n_steps)]
+    forcing = [datasets[first][key] for key in forcing_keys(init, n_steps, conf["data"]["timestep"])]
 
     out_path = join(args.out_dir, init.strftime("%Y%m%d_%H"), args.tag, f"part_{rank:03d}.zarr")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -255,6 +298,15 @@ def main(argv=None):
         n = len(samples)
         batch_iter = itertools.chain([default_collate(samples)], (default_collate([f] * n) for f in forcing))
         acc = EnsembleAccumulator(n_steps, phis, a_half, b_half)
+        save_fn = acc
+        if timer:
+            timer.totals = {}
+
+            def save_fn(*a, _acc=acc, **k):
+                timer.pre("output")
+                _acc(*a, **k)
+                timer.post("output")
+
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
         t_load = time.time()
@@ -270,7 +322,7 @@ def main(argv=None):
             batch_iter=batch_iter,
             device=device,
             pool=None,
-            save_output_fn=acc,
+            save_output_fn=save_fn,
             verbose=rank == 0,
             calendar="standard",
         )
@@ -294,6 +346,8 @@ def main(argv=None):
         else:
             ds.to_zarr(out_path, append_dim="member")
         peak = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else float("nan")
+        if timer:
+            logger.info("members %s profile, s/step: %s", batch_members, timer.report(n_steps))
         logger.info(
             "members %s: load %.1fs, rollout %.1fs (%.3f s/step, %.3f s/member-step), write %.1fs, peak GPU %.1f GiB",
             batch_members,

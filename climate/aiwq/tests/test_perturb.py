@@ -88,3 +88,16 @@ def test_rollout_helpers():
     np.testing.assert_allclose(out["input"]["CESM"]["CESM/prognostic/2d/PS"].numpy(), 1e5 + 15.0)
     assert out["input"]["CESM"]["CESM/static/2d/z_norm"] is fields["CESM/static/2d/z_norm"]
     assert perturbed_sample(sample, None, 0.0, [1.0, 1.0]) is sample
+
+
+def test_forcing_keys_advance_the_valid_time():
+    import pandas as pd
+
+    from aiwq.rollout import forcing_keys
+
+    keys = forcing_keys("2026-10-22T00", 4, "6h")
+    assert keys == [
+        (pd.Timestamp("2026-10-22T06"), 1),
+        (pd.Timestamp("2026-10-22T12"), 2),
+        (pd.Timestamp("2026-10-22T18"), 3),
+    ]
