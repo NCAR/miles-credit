@@ -1,0 +1,23 @@
+#!/bin/bash -l
+# Threshold check (aiwq.threshold_check): CESM vs observed quintile climatology, for live, ep88 and ep69.
+#   qsub -v INIT=2026-10-22 climate/aiwq/pbs/threshold_check.pbs
+#PBS -N aiwq-thresh
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=16:mem=160GB
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}"
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq/climate/aiwq
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+DAY=$(date -d "$INIT" +%Y%m%d)
+LIVE=/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/CREDIT_runs_realtime
+time python -W ignore -m aiwq.threshold_check --init $INIT --obs-dir $W/obs/$DAY \
+    --live-dir $LIVE/AIWQ_rollout/camulator/$INIT/${INIT}T00Z \
+    --ensemble ep88=$W/ensembles/${DAY}_00/ep88_fp32 --ensemble ep69=$W/ensembles/${DAY}_00/ep69_fp32 \
+    --nprocs 16 --out-dir $W/threshold_check/$DAY 2>&1 | grep -v "RPS for\|applying land\|RPSS with respect\|^[-0-9.e]*$"
