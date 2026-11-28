@@ -408,3 +408,30 @@ Reading:
 - For pr and tas, shrinking toward climatology never gets above zero for any arm: RPSS falls steadily as α rises from 0. With these probabilities, this week has no usable signal for pr or tas. The problem is where the probability sits, not only how sharp it is.
 - For mslp, epoch 69 has a real signal. Shrinking it by 30% raises RPSS from +0.127 to +0.160. The live forecast only gets to +0.03, and epoch 88 has none.
 - One week of one init; an α worth using would have to be fitted on many inits.
+
+## Week 4 scores (2026-10-22 init, 16–22 Nov; obs fetched 2026-11-28)
+
+RPSS (`aiwq.score --weeks 3 4`, CSV `$W/products/20261022/rpss_weeks34.csv`); best blend with climatology in brackets (`aiwq.calibrate --week 4`, in-sample):
+
+| | live (as submitted) | gen2 + ep88 | gen2 + ep69 |
+|---|---|---|---|
+| mslp, week 3 | −0.124 [+0.030] | −0.349 [0] | **+0.127 [+0.160]** |
+| mslp, week 4 | −0.054 [+0.068] | −0.327 [0] | **+0.053 [+0.115]** |
+| pr, week 3 | −0.233 [0] | −0.224 [0] | −0.342 [0] |
+| pr, week 4 | −0.270 [0] | −0.282 [0] | −0.361 [0] |
+| tas, week 3 | −0.315 [+0.001] | −0.420 [0] | −0.328 [+0.007] |
+| tas, week 4 | −0.303 [+0.003] | −0.409 [0] | −0.346 [0] |
+
+Mean quintile probability (bins 1→5, area-weighted, points with missing obs left out; this is why week-3 pr differs slightly from the earlier table) against the observed category frequency:
+
+| | week 3 observed | live | ep88 | ep69 | week 4 observed | live | ep88 | ep69 |
+|---|---|---|---|---|---|---|---|---|
+| tas | .11 .15 .18 .21 .35 | .20 .15 .17 .20 .28 | .24 .14 .16 .19 .27 | .22 .14 .16 .19 .30 | .06 .12 .17 .20 .45 | .22 .15 .16 .19 .29 | .24 .15 .16 .19 .26 | .23 .14 .15 .19 .29 |
+| pr | .16 .17 .19 .21 .22 | .30 .15 .16 .17 .22 | .28 .15 .16 .18 .23 | .37 .14 .15 .15 .18 | .18 .17 .18 .21 .21 | .31 .15 .16 .17 .22 | .28 .15 .16 .18 .24 | .37 .14 .14 .15 .19 |
+| mslp | .16 .15 .13 .12 .44 | .26 .17 .16 .16 .25 | .31 .18 .15 .15 .22 | .17 .17 .16 .18 .32 | .19 .14 .13 .13 .41 | .27 .16 .14 .16 .28 | .31 .18 .15 .16 .20 | .19 .16 .16 .17 .32 |
+
+Reading:
+- Week 4 shows the same pattern as week 3. Epoch 69 is the only arm with positive MSLP skill as forecast. Blended with climatology, it scores +0.115 to +0.160, against +0.03 to +0.07 for live. Epoch 88 in gen2 is worst on MSLP and tas in both weeks.
+- For pr and tas, no arm gets above zero in either week, with or without blending.
+- All three arms share the same shift for tas and pr. They put 20–24% of the probability on the coldest tas quintile, where 6–11% verified, and 26–30% on the warmest, where 35–45% verified. They put 28–37% on the driest pr quintile, where 16–18% verified. The old pipeline shares this despite different ICs, forcing handling and checkpoint, so the cause is probably something all arms have in common: the CESM-based quintile thresholds relative to the observed climate, or the model's own climate. Not tested yet; this could matter more than the choice of checkpoint.
+- Still one init. Two weeks of one forecast are not independent evidence.
