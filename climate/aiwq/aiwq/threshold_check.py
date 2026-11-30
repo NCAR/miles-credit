@@ -98,6 +98,9 @@ def check(weekly_by_arm, init, obs_dir, thresholds=THRESHOLDS):
                 clim = load_clim(obs_dir, variable, monday)
                 cesm = on_grid(regrid_to_aiwq(cesm_week[variable].transpose("quantile", "latitude", "longitude")), obs)
                 w = weights(obs, variable, lsm)
+                # as AI_WQ_package's conditional_obs_probs: points whose observed edges are all equal (0 mm deserts) drop out
+                qdim = clim.dims[0]
+                w = w.where(clim.min(qdim) != clim.max(qdim), 0.0)
                 offset = wmean(median(cesm) - median(clim), w)
                 offset_bands = {
                     f"offset_{k}": wmean(median(cesm) - median(clim), band(w, *v)) for k, v in BANDS.items()
