@@ -733,8 +733,10 @@ class CrossFormer(BaseModel):
                 this used to select has been removed.
             padding_conf (dict): padding configuration: ``activate``, ``mode`` ('earth' or 'mirror'),
                 ``pad_lat``, ``pad_lon``; optional ``refresh_lon_halo`` (bool, 'earth' only: rebuild the longitude
-                halo before every conv and attention block, see ``lon_halo.py``), ``pole_flip_channels`` and
-                ``pole_flip_offsets`` (negate vector components in the pole padding, see ``TensorPadding``)
+                halo before every conv and attention block, see ``lon_halo.py``), ``pole_flip_vars`` (variable
+                keys of vector components to negate in the pole padding) and ``pole_flip_offsets`` (``auto``: 2 mu /
+                sigma from the input scaler); ``load_model`` resolves them to ``pole_flip_channels`` /
+                ``pole_flip_offsets`` (see ``credit.boundary_padding.resolve_pole_flip`` and ``TensorPadding``)
             post_conf (dict): configuration for postblock processing
             **kwargs:
         """

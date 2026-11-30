@@ -1,5 +1,10 @@
+import logging
+import os
+
 import torch
 import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
 
 
 class TensorPadding:
@@ -173,3 +178,95 @@ class TensorPadding:
             x = x[..., :, self.pad_WE[0] : -self.pad_WE[1]]
 
         return x
+
+
+def _find_input_scaler_path(node):
+    """First ``bridgescaler_transform`` preblock that scales the model input (method ``transform``)."""
+    if isinstance(node, dict):
+        if node.get("type") == "bridgescaler_transform":
+            args = node.get("args") or {}
+            data_types = args.get("data_types")
+            if args.get("method", "transform") == "transform" and (data_types is None or "input" in data_types):
+                return args.get("scaler_path")
+        for value in node.values():
+            found = _find_input_scaler_path(value)
+            if found:
+                return found
+    return None
+
+
+def resolve_pole_flip(conf):
+    """Turn ``model.padding_conf.pole_flip_vars`` (variable keys) into ``pole_flip_channels`` / ``pole_flip_offsets``.
+
+    Config (the model config names variables; the channel numbers follow from the data config)::
+
+        padding_conf:
+          activate: true
+          mode: earth
+          pad_lat: [119, 120]
+          pad_lon: [144, 144]
+          pole_flip_vars:                      # eastward and northward vector components
+            - ERA5/prognostic/3d/u_component_of_wind
+            - ERA5/prognostic/3d/v_component_of_wind
+          pole_flip_offsets: auto              # default: 2 mu / sigma per level from the input scaler
+
+    ``pole_flip_offsets`` may instead be a dict ``{var_key: number or per-level list}`` (missing keys mean 0), or 0
+    for zero-mean channels. ``auto`` reads ``mean_x_`` / ``var_x_`` of each variable from the first
+    ``bridgescaler_transform`` preblock that scales the input. The channel positions come from the run's
+    ``channel_schema.yaml`` when ``save_loc`` has one, else from the data config (``ChannelSchema``).
+
+    Modifies ``conf`` in place and returns it. Configs without ``pole_flip_vars`` are returned unchanged.
+    """
+    model_conf = conf.get("model") or {}
+    pad = model_conf.get("padding_conf") or {}
+    names = pad.get("pole_flip_vars")
+    if not names:
+        return conf
+    if "pole_flip_channels" in pad:
+        raise ValueError("padding_conf: give pole_flip_vars or pole_flip_channels, not both")
+    import numpy as np
+
+    from credit.datasets.gen_2.channel_utils import ChannelSchema, _layout_to_channel_map
+
+    schema = ChannelSchema.load_or_from_config(conf)
+    if schema is None:
+        raise ValueError("padding_conf.pole_flip_vars needs a channel schema (channel_schema.yaml or the data config)")
+    cmap = _layout_to_channel_map(schema.input_layout)
+    offsets_conf = pad.get("pole_flip_offsets", "auto")
+    scaler = None
+    if offsets_conf == "auto":
+        from bridgescaler import load_scaler_dict
+
+        path = _find_input_scaler_path(conf.get("preblocks") or {})
+        if path is None:
+            raise ValueError("pole_flip_offsets: auto needs a bridgescaler_transform preblock that scales the input")
+        scaler = load_scaler_dict(os.path.expandvars(path))
+    channels, offsets = [], []
+    for name in names:
+        if name not in cmap:
+            raise ValueError(f"pole_flip_vars: {name!r} is not a model input variable")
+        sl = cmap[name]["slice"]
+        n = sl.stop - sl.start
+        if scaler is not None:
+            src = name.split("/")[0]
+            try:
+                sc = scaler["input"][src][name]
+            except KeyError as e:
+                raise ValueError(f"pole_flip_offsets: auto: no input scaler for {name!r}") from e
+            mu = np.asarray(sc.mean_x_, dtype=np.float64).ravel()
+            sd = np.sqrt(np.asarray(sc.var_x_, dtype=np.float64).ravel())
+            off = 2.0 * mu / sd
+        elif isinstance(offsets_conf, dict):
+            off = np.broadcast_to(np.asarray(offsets_conf.get(name, 0.0), dtype=np.float64).ravel(), (n,))
+        else:
+            off = np.full(n, float(offsets_conf or 0.0))
+        if off.size != n:
+            raise ValueError(f"pole_flip_offsets for {name!r}: {off.size} values for {n} channels")
+        channels += list(range(sl.start, sl.stop))
+        offsets += [float(v) for v in off]
+    pad = dict(pad)
+    pad.pop("pole_flip_vars")
+    pad["pole_flip_channels"], pad["pole_flip_offsets"] = channels, offsets
+    model_conf["padding_conf"] = pad
+    logger.info("pole flip: %s -> channels %s..%s", names, channels[0], channels[-1])
+    return conf

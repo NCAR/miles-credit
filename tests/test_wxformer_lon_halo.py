@@ -1,5 +1,6 @@
 """Tests for the pole vector flip (TensorPadding) and the per-layer longitude halo refresh (WXFormer)."""
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -157,3 +158,78 @@ def test_domain_parallel_refuses_refreshed_model():
 
     with pytest.raises(ValueError, match="refresh_lon_halo"):
         convert_to_domain_parallel(_small_wxformer(refresh_lon_halo=True), manager=None)
+
+
+def _flip_conf(tmp_path, **pad):
+    return {
+        "save_loc": str(tmp_path),  # no channel_schema.yaml: the layout comes from the data config
+        "data": {
+            "source": {
+                "ERA5": {
+                    "levels": [1, 2, 3],
+                    "variables": {
+                        "prognostic": {
+                            "vars_3D": ["temperature", "u_component_of_wind", "v_component_of_wind"],
+                            "vars_2D": ["surface_pressure"],
+                        },
+                        "static": {"vars_2D": ["land_sea_mask"]},
+                    },
+                }
+            }
+        },
+        "model": {"type": "wxformer", "levels": 3, "padding_conf": {"activate": True, "mode": "earth", **pad}},
+    }
+
+
+U, V = "ERA5/prognostic/3d/u_component_of_wind", "ERA5/prognostic/3d/v_component_of_wind"
+
+
+def test_pole_flip_vars_resolve_to_channels(tmp_path):
+    from credit.boundary_padding import resolve_pole_flip
+
+    conf = resolve_pole_flip(_flip_conf(tmp_path, pole_flip_vars=[U, V], pole_flip_offsets={U: [1.0, 2.0, 3.0]}))
+    pad = conf["model"]["padding_conf"]
+    assert "pole_flip_vars" not in pad
+    assert pad["pole_flip_channels"] == [3, 4, 5, 6, 7, 8]  # T occupies 0-2
+    assert pad["pole_flip_offsets"] == [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]
+
+
+def test_pole_flip_offsets_auto_from_input_scaler(tmp_path, monkeypatch):
+    import types
+
+    import bridgescaler
+
+    from credit.boundary_padding import resolve_pole_flip
+
+    mu = {U: np.array([2.0, 4.0, 6.0]), V: np.array([0.0, 1.0, -1.0])}
+    sd = {U: np.array([1.0, 2.0, 3.0]), V: np.array([1.0, 2.0, 4.0])}
+    fake = {"input": {"ERA5": {k: types.SimpleNamespace(mean_x_=mu[k], var_x_=sd[k] ** 2) for k in (U, V)}}}
+    seen = []
+    monkeypatch.setattr(bridgescaler, "load_scaler_dict", lambda p: seen.append(p) or fake)
+    conf = _flip_conf(tmp_path, pole_flip_vars=[U, V])
+    conf["preblocks"] = {
+        "per_step": {
+            "scale_target": {
+                "type": "bridgescaler_transform",
+                "args": {"scaler_path": "t.json", "data_types": ["target"]},
+            },
+            "scale": {"type": "bridgescaler_transform", "args": {"scaler_path": "in.json", "variables": []}},
+        }
+    }
+    pad = resolve_pole_flip(conf)["model"]["padding_conf"]
+    assert seen == ["in.json"]  # the target-only scaler is skipped
+    assert pad["pole_flip_channels"] == [3, 4, 5, 6, 7, 8]
+    np.testing.assert_allclose(pad["pole_flip_offsets"], np.concatenate([2 * mu[U] / sd[U], 2 * mu[V] / sd[V]]))
+
+
+def test_pole_flip_vars_validation(tmp_path):
+    from credit.boundary_padding import resolve_pole_flip
+
+    with pytest.raises(ValueError, match="not a model input variable"):
+        resolve_pole_flip(_flip_conf(tmp_path, pole_flip_vars=["ERA5/prognostic/3d/w"], pole_flip_offsets=0))
+    with pytest.raises(ValueError, match="not both"):
+        resolve_pole_flip(_flip_conf(tmp_path, pole_flip_vars=[U], pole_flip_channels=[3]))
+    with pytest.raises(ValueError, match="bridgescaler_transform"):
+        resolve_pole_flip(_flip_conf(tmp_path, pole_flip_vars=[U]))
+    conf = _flip_conf(tmp_path)
+    assert resolve_pole_flip(conf) is conf and "pole_flip_channels" not in conf["model"]["padding_conf"]
