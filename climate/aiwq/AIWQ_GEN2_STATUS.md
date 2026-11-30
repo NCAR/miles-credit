@@ -486,5 +486,31 @@ Reading:
 - **The thresholds cause the shift in the tas and pr category mix.** The CESM thresholds sit 1.4–1.6 K warmer than the observed climatology over land. Classified against them, the observed weeks themselves land 27–29% in the coldest bin and 26–31% in the driest. That is the same mix the forecasts have. Classified against the observed climatology, the forecasts move to 45–50% in the warmest tas bin (observed 35–45%) and 18–25% in the driest pr bin (observed 17–19%).
 - **The thresholds do not explain the negative tas and pr scores.** Against the observed climatology, RPSS is still −0.17 to −0.38 in every arm. The forecasts have roughly the right overall mix but put it in the wrong places. They also miss 0.3–1.0 K of the observed warm anomaly over land.
 - **MSLP does not depend on the thresholds.** The offsets are tens of Pa, against weekly anomalies of hundreds. The category mix barely changes between the two classifications. Live and epoch 88 put too much on low pressure in both. Epoch 69 stays the best arm either way.
-- **The production frame is right only if the thresholds match CAMulator's climate at these dates.** Forecasts classified against CESM and obs against the observed climatology assume exactly that. The tas offset is warm in the NH (+2.3 to +2.6 K) and cool in the SH (−0.3 to −0.6 K). That pattern fits thresholds dated too early in the season (NH cooling, SH warming through November), but the +1 K in the tropics, where the seasonal cycle is small, does not. If the dates are off, production probabilities are biased cold in the NH for the model too. Untested. Comparing lagged threshold dates with the observed climatology would tell. The thresholds' provenance is also unclear: the source folder lacks 2022–2024 and its 2021 zarr won't open.
+- **The production frame is right only if the thresholds match CAMulator's climate at these dates.** Forecasts classified against CESM and obs against the observed climatology assume exactly that. The tas offset is warm in the NH (+2.3 to +2.6 K) and cool in the SH (−0.3 to −0.6 K). That pattern fits thresholds dated too early in the season (NH cooling, SH warming through November), but the +1 K in the tropics, where the seasonal cycle is small, does not. If the dates are off, production probabilities are biased cold in the NH for the model too. Tested in the next section: the dates are right. The thresholds' provenance is also unclear: the source folder lacks 2022–2024 and its 2021 zarr won't open.
 - One init, two weeks.
+
+## Threshold dates: lag scan (2026-11-30)
+
+`aiwq.threshold_lag --training` (`pbs/threshold_lag.pbs`, ~4 min, CSV and figure in `$W/threshold_check/20261022/`). It shifts one weekly climatological median by −21 to +21 days against another and averages the difference over the four November weeks with observed climatology files (26 Oct – 16 Nov). The comparison has three sources:
+- the CESM thresholds;
+- AIWQ's observed climatology;
+- CESM's own climatology from CAMulator's training data (`b.e21.CREDIT_climate_branch_1980`, 1995–2014). It is built the way `complete_20yr_quintiles` builds the thresholds: 7-day windows labelled by their first day, 20 years × [−4, −2, 0, 2, 4] days.
+
+The thresholds' own source (the branch run's yearly zarrs on kjmayer's scratch) has been mostly purged, so the training data stands in for it. Reading the code (jaye's `5_category_edges_weekly.ipynb` and AI_WQ_package's `complete_20yr_quintiles`, which shifts the 7-day rolling mean by −6) shows each week labelled by its first day, the same Monday convention as AIWQ's observed climatology.
+
+![lag scan](figs/threshold_lag_20261022.png)
+
+| tas offset (K) | lag | all | NH | tropics | SH | land RMS |
+|---|---|---|---|---|---|---|
+| CESM thresholds − observed | 0 | +1.29 | +2.10 | +1.05 | −0.58 | 2.91 |
+| | +6 | +0.77 | +0.77 | +0.83 | +0.69 | 2.41 |
+| CESM training data − observed | 0 | +1.02 | +1.85 | +0.75 | −0.86 | 2.86 |
+| | +6 | +0.49 | +0.52 | +0.53 | +0.32 | 2.35 |
+| CESM thresholds − CESM training data | 0 | +0.27 | +0.25 | +0.30 | +0.29 | **0.74** |
+| | +6 | −0.25 | −1.08 | +0.07 | +1.55 | 1.39 |
+
+Reading:
+- **The threshold dates are right.** Against their own model's climatology the thresholds line up best at lag 0, for tas (all three bands meet there, RMS 0.74 K) and for pr. The uniform +0.27 K is the warming from 1995–2014 to 2006–2025.
+- **CESM's seasonal cycle runs about 6 days behind the observed one in November.** The training data needs the same +6 to +8 days as the thresholds to line up with the observed climatology. After that shift a uniform warm offset of ~0.5–0.8 K is left over land. So the NH-warm, SH-cool offset is CESM's own climate, not a labelling error.
+- **For CAMulator the threshold frame is the right kind.** CAMulator is trained on this CESM run, so the thresholds describe its free-running climate. Production is consistent: forecasts against the CESM thresholds, obs against the observed climatology.
+- **Open question: drift.** The forecasts start from observed GEFS states, and the SST is held at the observed snapshot, so by weeks 3–4 they may not have fully drifted into CESM's climate. The tas bias is +1.0 K (week 3) and +0.6 K (week 4), against a +1.4–1.6 K threshold offset. Part of the "anomaly error" (−0.3 to −1.0 K) may be incomplete drift rather than a missed anomaly. Incomplete drift reads as cold against free-run thresholds. Operational S2S systems handle this with lead-dependent hindcast climatologies. A CAMulator hindcast set (same ICs and forcing pipeline, past years) would give week-3 and week-4 thresholds that include the drift. One init can't separate the two.
