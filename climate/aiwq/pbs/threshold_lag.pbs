@@ -1,0 +1,20 @@
+#!/bin/bash -l
+# Lag scan (aiwq.threshold_lag): CESM threshold medians at shifted dates vs the observed climatology.
+#   qsub -v INIT=2026-10-22 climate/aiwq/pbs/threshold_lag.pbs
+#PBS -N aiwq-lag
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=4:mem=40GB
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}"
+module load conda
+conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+cd /glade/work/cbecker/miles-credit-aiwq/climate/aiwq
+W=/glade/derecho/scratch/cbecker/aiwq_gen2
+DAY=$(date -d "$INIT" +%Y%m%d)
+MONDAYS=$(ls $W/obs/$DAY/tas_20yrCLIM_WEEKLYMEAN_quintiles_*.nc | sed 's/.*_\([0-9]\{8\}\)\.nc/\1/' | tr '\n' ' ')
+time python -W ignore -m aiwq.threshold_lag --obs-dir $W/obs/$DAY --mondays $MONDAYS --out-dir $W/threshold_check/$DAY
