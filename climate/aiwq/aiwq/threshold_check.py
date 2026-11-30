@@ -15,7 +15,7 @@ every arm inherits the same shift, whatever its ICs or checkpoint. For each arm,
   1.5 degree grid; should be close to the production scores) and against the **observed** climatology
   (``rpss_obsclim``).
 
-Precipitation is in mm/week (the observations come in m).
+Precipitation is in mm/week throughout (the observation files say "m" but hold mm).
 
     python -m aiwq.threshold_check --init 2026-10-22 --obs-dir .../obs/20261022 \\
         --ensemble ep69=.../ensembles/20261022_00/ep69_fp32 --ensemble ep88=... --live-dir ... --out-dir ...
@@ -41,7 +41,9 @@ from aiwq.products import (
 )
 from aiwq.score import load_clim, load_land_sea_mask, load_obs, on_grid, rpss
 
-OBS_SCALE = {"pr": 1000.0}  # m -> mm
+# The AIWQ weekly pr observations and observed quintiles are labelled "m" but hold mm per week (mean ~15),
+# the same units as the CESM thresholds and the forecast products, so nothing is rescaled.
+BANDS = {"nh": (20.0, 90.0), "tropics": (-20.0, 20.0), "sh": (-90.0, -20.0)}
 
 
 def weights(obs, variable, lsm):
@@ -74,6 +76,11 @@ def median(cutoffs):
     return 0.5 * (cutoffs.isel({qdim: 1}, drop=True) + cutoffs.isel({qdim: 2}, drop=True))
 
 
+def band(w, lo, hi):
+    lat = w["latitude"]
+    return w.where((lat >= lo) & (lat <= hi), 0.0)
+
+
 def frequencies(cat, w):
     return [wmean(xr.where(cat == k, 1.0, 0.0), w) for k in range(5)]
 
@@ -87,12 +94,14 @@ def check(weekly_by_arm, init, obs_dir, thresholds=THRESHOLDS):
             monday = week_start(init, week)
             cesm_week = cut.sel(time=monday).load()
             for variable in VARIABLES:
-                scale = OBS_SCALE.get(variable, 1.0)
-                obs = load_obs(obs_dir, variable, monday) * scale
-                clim = load_clim(obs_dir, variable, monday) * scale
+                obs = load_obs(obs_dir, variable, monday)
+                clim = load_clim(obs_dir, variable, monday)
                 cesm = on_grid(regrid_to_aiwq(cesm_week[variable].transpose("quantile", "latitude", "longitude")), obs)
                 w = weights(obs, variable, lsm)
                 offset = wmean(median(cesm) - median(clim), w)
+                offset_bands = {
+                    f"offset_{k}": wmean(median(cesm) - median(clim), band(w, *v)) for k, v in BANDS.items()
+                }
                 obs_vs_clim = frequencies(category(obs, clim), w)
                 obs_vs_cesm = frequencies(category(obs, cesm), w)
                 for label, weekly in weekly_by_arm.items():
@@ -109,6 +118,7 @@ def check(weekly_by_arm, init, obs_dir, thresholds=THRESHOLDS):
                             "bias": bias,
                             "offset": offset,
                             "anomaly_error": bias - offset,
+                            **offset_bands,
                             "obs_vs_obsclim": obs_vs_clim,
                             "obs_vs_cesm": obs_vs_cesm,
                             "fc_vs_cesm": [wmean(p_cesm.sel(quintile=q), w) for q in QUINTILES],
@@ -153,6 +163,9 @@ def main(argv=None):
                 ["bias", "offset", "anomaly_error"]
             ].to_string()
         )
+        print("\nCESM median minus observed median by latitude band (NH > 20N, tropics, SH < 20S)")
+        bands = [f"offset_{k}" for k in BANDS]
+        print(table.pivot_table(index=["variable", "week"], values=bands)[bands].to_string())
         print("\nRPSS: products against the CESM thresholds (control) vs against the observed climatology")
         print(
             table.pivot_table(

@@ -24,3 +24,13 @@ def test_category_and_probabilities():
     p = probabilities(members, edges)
     assert np.allclose(p.isel(latitude=0, longitude=0).values, [0.25, 0.25, 0.25, 0.25, 0.0])
     assert np.allclose(median(edges).values, 2.5)
+
+
+def test_band_keeps_only_its_latitudes():
+    from aiwq.threshold_check import band
+
+    w = xr.DataArray(
+        np.ones((3, 1)), dims=("latitude", "longitude"), coords={"latitude": [-45.0, 0.0, 45.0], "longitude": [0.0]}
+    )
+    assert band(w, 20.0, 90.0).values.ravel().tolist() == [0.0, 0.0, 1.0]
+    assert band(w, -20.0, 20.0).values.ravel().tolist() == [0.0, 1.0, 0.0]
