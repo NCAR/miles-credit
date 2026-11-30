@@ -433,5 +433,58 @@ Mean quintile probability (bins 1→5, area-weighted, points with missing obs le
 Reading:
 - Week 4 shows the same pattern as week 3. Epoch 69 is the only arm with positive MSLP skill as forecast. Blended with climatology, it scores +0.115 to +0.160, against +0.03 to +0.07 for live. Epoch 88 in gen2 is worst on MSLP and tas in both weeks.
 - For pr and tas, no arm gets above zero in either week, with or without blending.
-- All three arms share the same shift for tas and pr. They put 20–24% of the probability on the coldest tas quintile, where 6–11% verified, and 26–30% on the warmest, where 35–45% verified. They put 28–37% on the driest pr quintile, where 16–18% verified. The old pipeline shares this despite different ICs, forcing handling and checkpoint, so the cause is probably something all arms have in common: the CESM-based quintile thresholds relative to the observed climate, or the model's own climate. Not tested yet; this could matter more than the choice of checkpoint.
+- All three arms share the same shift for tas and pr. They put 20–24% of the probability on the coldest tas quintile, where 6–11% verified, and 26–30% on the warmest, where 35–45% verified. They put 28–37% on the driest pr quintile, where 16–18% verified. The old pipeline shares this despite different ICs, forcing handling and checkpoint, so the cause is probably something all arms have in common: the CESM-based quintile thresholds relative to the observed climate, or the model's own climate. Tested in the next section.
 - Still one init. Two weeks of one forecast are not independent evidence.
+
+## Threshold check: do the CESM quintiles cause the shared shift? (2026-11-30)
+
+`aiwq.threshold_check` (`pbs/threshold_check.pbs`, CSV `$W/threshold_check/20261022/threshold_check.csv`, ~6 min on 16 HTC cores). For each arm and week it:
+- splits the ensemble-mean bias against the obs into the **offset**, CESM threshold median minus observed-climatology median, and the **anomaly error** left over (forecast anomaly from CESM's climate minus the observed anomaly from the observed climate). The median is the mean of the 0.4 and 0.6 edges. tas and pr are land only, mslp is global, and all are cos(lat) weighted;
+- classifies the obs against the CESM thresholds as well as against the observed climatology;
+- rescores the forecasts with their members classified against the observed climatology (`rpss_obsclim`). `rpss_cesm` repeats the production classification on the 1.5° grid as a control. It lands within about 0.03 of the production scores, the difference being regrid-then-classify vs classify-then-regrid.
+
+Points where every observed quintile edge is equal (0 mm deserts) are left out, as AIWQ's `conditional_obs_probs` does. The AIWQ pr obs and observed quintiles are labelled `m` but hold mm per week (mean ~15), the same units as the CESM thresholds and the products. Nothing is rescaled.
+
+Offset, CESM median minus observed median (tas K, pr mm/week, mslp Pa):
+
+| | all | NH > 20°N | tropics | SH < 20°S |
+|---|---|---|---|---|
+| tas, week 3 | +1.37 | +2.29 | +1.03 | −0.63 |
+| tas, week 4 | +1.59 | +2.61 | +0.96 | −0.26 |
+| pr, week 3 | +0.32 | +0.61 | −1.43 | +1.84 |
+| pr, week 4 | +0.46 | +0.50 | −0.51 | +1.59 |
+| mslp, week 3 | −6 | +36 | +20 | −76 |
+| mslp, week 4 | −15 | +16 | +11 | −72 |
+
+tas bias = offset + anomaly error: week 3 live +1.10 = +1.37 − 0.28, ep88 +0.91 = +1.37 − 0.46, ep69 +1.05 = +1.37 − 0.33; week 4 live +0.78 = +1.59 − 0.81, ep88 +0.55 = +1.59 − 1.04, ep69 +0.66 = +1.59 − 0.94.
+
+Category mix (bins 1→5, driest/coldest first):
+
+| | obs vs observed clim | obs vs CESM | forecasts vs CESM (live / ep88 / ep69) | forecasts vs observed clim (live / ep88 / ep69) |
+|---|---|---|---|---|
+| tas, week 3 | .11 .15 .18 .21 .35 | .29 .17 .15 .15 .23 | .20…28 / .24…27 / .22…30 | .15…48 / .16…45 / .17…50 |
+| tas, week 4 | .06 .12 .17 .20 .45 | .27 .13 .12 .17 .31 | .22…29 / .24…26 / .22…29 | .16…48 / .17…46 / .19…50 |
+| pr, week 3 | .17 .18 .20 .22 .23 | .26 .18 .17 .19 .20 | .25…21 / .23…23 / .32…19 | .21…28 / .19…29 / .25…25 |
+| pr, week 4 | .19 .18 .19 .22 .22 | .31 .16 .16 .17 .20 | .26…21 / .23…24 / .33…20 | .22…27 / .18…30 / .25…26 |
+| mslp, week 3 | .16 .15 .13 .12 .44 | .16 .15 .16 .16 .37 | .26…25 / .31…22 / .17…32 | .25…30 / .29…26 / .19…38 |
+| mslp, week 4 | .19 .14 .13 .13 .41 | .16 .19 .15 .17 .33 | .27…27 / .31…20 / .19…32 | .29…33 / .32…26 / .23…39 |
+
+(forecast columns give the first…last bin.)
+
+RPSS, production classification (control) → members classified against the observed climatology:
+
+| | live | gen2 + ep88 | gen2 + ep69 |
+|---|---|---|---|
+| tas, week 3 | −0.332 → −0.275 | −0.436 → −0.288 | −0.345 → −0.321 |
+| tas, week 4 | −0.319 → −0.282 | −0.423 → −0.337 | −0.361 → −0.381 |
+| pr, week 3 | −0.203 → −0.193 | −0.193 → −0.172 | −0.314 → −0.227 |
+| pr, week 4 | −0.246 → −0.198 | −0.258 → −0.215 | −0.340 → −0.234 |
+| mslp, week 3 | −0.125 → −0.014 | −0.351 → −0.220 | +0.126 → +0.118 |
+| mslp, week 4 | −0.054 → +0.041 | −0.329 → −0.201 | +0.052 → +0.083 |
+
+Reading:
+- **The thresholds cause the shift in the tas and pr category mix.** The CESM thresholds sit 1.4–1.6 K warmer than the observed climatology over land. Classified against them, the observed weeks themselves land 27–29% in the coldest bin and 26–31% in the driest. That is the same mix the forecasts have. Classified against the observed climatology, the forecasts move to 45–50% in the warmest tas bin (observed 35–45%) and 18–25% in the driest pr bin (observed 17–19%).
+- **The thresholds do not explain the negative tas and pr scores.** Against the observed climatology, RPSS is still −0.17 to −0.38 in every arm. The forecasts have roughly the right overall mix but put it in the wrong places. They also miss 0.3–1.0 K of the observed warm anomaly over land.
+- **MSLP does not depend on the thresholds.** The offsets are tens of Pa, against weekly anomalies of hundreds. The category mix barely changes between the two classifications. Live and epoch 88 put too much on low pressure in both. Epoch 69 stays the best arm either way.
+- **The production frame is right only if the thresholds match CAMulator's climate at these dates.** Forecasts classified against CESM and obs against the observed climatology assume exactly that. The tas offset is warm in the NH (+2.3 to +2.6 K) and cool in the SH (−0.3 to −0.6 K). That pattern fits thresholds dated too early in the season (NH cooling, SH warming through November), but the +1 K in the tropics, where the seasonal cycle is small, does not. If the dates are off, production probabilities are biased cold in the NH for the model too. Untested. Comparing lagged threshold dates with the observed climatology would tell. The thresholds' provenance is also unclear: the source folder lacks 2022–2024 and its 2021 zarr won't open.
+- One init, two weeks.
