@@ -434,11 +434,11 @@ inference:
 
 
 
-### ONLY USED WITH CLI "submit": credit submit --mode train --cluster derecho -c example-end-to-end.yml
+### ONLY USED WITH CLI "submit": credit submit --mode train --cluster derecho -c wxformer-simple.yml
 pbs: #derecho
   conda: "credit-derecho"
-  project: "NAML0001"
-  job_name: "wxformer_1deg_6hr_gen2"
+  # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
+  job_name: "wxformer_simple_1deg_6hr_gen2"
   walltime: "12:00:00"
   nodes: 8
   ncpus: 64
