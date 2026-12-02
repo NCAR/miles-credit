@@ -19,6 +19,7 @@ from argparse import ArgumentParser
 import torch
 import yaml
 
+from credit.config_paths import resolve_config_paths
 from credit.distributed import distributed_model_wrapper_gen2, get_rank_info, select_device, setup
 from credit.losses import effective_loss_name, is_crps_loss
 from credit.models import load_model
@@ -75,7 +76,7 @@ def main_cli():
         help="Emit INFO logs from all workers, not just rank 0. Useful for debugging per-worker issues.",
     )
     args = parser.parse_args()
-    config = args.model_config
+    config = os.path.abspath(args.model_config)  # so errors report a full path
     backend = args.backend
 
     try:
@@ -84,6 +85,8 @@ def main_cli():
     except OSError as exc:
         print(f"ERROR: failed to load config file '{config}': {exc}", file=sys.stderr)
         sys.exit(1)
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, config)
 
     assert "source" in conf["data"], (
         "train.py requires the Gen2 nested data schema (conf['data']['source']). "

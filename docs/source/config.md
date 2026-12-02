@@ -28,7 +28,7 @@ save_loc: '/path/to/workspace/'
 seed: 1000
 ```
 
-- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. 
+- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. In gen2, a relative `save_loc` resolves against the config file's directory (see [`credit submit`](cli.md)); gen1 resolves it against the current directory.
 
 - **`seed`**: Random seed for reproducibility. Changing this affects experiment results.  
 

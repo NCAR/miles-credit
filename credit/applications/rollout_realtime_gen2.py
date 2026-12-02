@@ -37,6 +37,7 @@ import torch
 import xarray as xr
 from tqdm import tqdm
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.local import LocalDataset
 from credit.datasets.gen_2.channel_utils import build_channel_layout, resolve_level_ids, resolve_num_levels, update_x
 from credit.preblock import build_preblocks, apply_preblocks
@@ -425,6 +426,7 @@ Examples:
     )
 
     args = parser.parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
 
     # ---- Logging ----
     root = logging.getLogger()
@@ -442,6 +444,8 @@ Examples:
         "rollout_realtime_gen2.py requires the v2 nested data schema. For v1 configs use rollout_realtime.py."
     )
 
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, args.model_config)
     conf["save_loc"] = os.path.expandvars(conf["save_loc"])
     _inject_flat_schema(conf)
 
