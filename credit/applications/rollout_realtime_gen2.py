@@ -94,7 +94,7 @@ def _inject_tracer_inds(conf):
     for i, vn in enumerate(output_vars):
         if vn in thres_map:
             inds.append(i)
-            thres.append(thres_map[vn])
+            thres.append(float(thres_map[vn]))  # PyYAML reads "1e-8" (no decimal point) as a string
     conf["model"]["post_conf"]["tracer_fixer"]["tracer_inds"] = inds
     conf["model"]["post_conf"]["tracer_fixer"]["tracer_thres"] = thres
     conf["model"]["post_conf"]["tracer_fixer"]["denorm"] = False
