@@ -1,52 +1,66 @@
 name: CI CIRRUS
 
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+on: pull_request
 
 permissions:
   contents: read
 
-jobs: 
-  build: 
+jobs:
+  gpu-realtime-smoke-test:
     runs-on: gha-runner-miles-credit1
     container:
-      image: docker.io/sgpearse/cirrustest:1.3.20.root.1
-      options: --user 0
+      # TODO: replace with the tag of the image built from tests/CI_CIRRUS/Dockerfile.
+      # The image holds only OS packages, Python, uv, and ESMF/esmpy (via conda); CREDIT and
+      # all its Python dependencies are installed fresh below, the way a user would.
+      image: docker.io/sgpearse/cirrustest:2026.2.1
+      #option: --user 0
     env:
-     GITHUB_TOKEN: ${{ github.token }}
-     AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-     AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-     AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
-     AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
-    steps: 
-    - name: checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
+      GITHUB_TOKEN: ${{ github.token }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+      AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+      # TODO: gen2 CI config (a CIRRUS-specific copy of config/gen_2/examples/wxformer_sdl.yml)
+      CI_CONFIG: tests/CI_CIRRUS/wxformer_sdl_CI.yml
+      FORECAST_DIR: /output/forecast
+      FORECAST_STEPS: 4
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           persist-credentials: false
-    - name: Run debug job
-      run: |
-        git config --global --add safe.directory /__w/miles-credit/miles-credit
-        echo "Running debug job for PR on self-hosted runner"
-        git log -1
-        chmod -R 777 ./tests/CI_CIRRUS/*
-        conda run -n credit pip install uv
-        conda run -n credit uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cuda129
-        conda run -n credit uv pip install --upgrade -r requirements.txt
-        conda run -n credit uv pip install -e .
-        ./tests/CI_CIRRUS/dateChange.sh /__w/miles-credit/miles-credit/tests/CI_CIRRUS/model_predict_CI.yml
-        export PATH=/home/ubuntu/.local/bin:$PATH
-        conda run -n credit credit_gfs_init -c /__w/miles-credit/miles-credit/tests/CI_CIRRUS/model_predict_CI.yml -p 4
-        conda run -n credit credit_rollout_realtime -c /__w/miles-credit/miles-credit/tests/CI_CIRRUS/model_predict_CI.yml
+          fetch-depth: 0 # full history + tags, so setuptools-scm reports a real CREDIT version
 
-        du -h /output
-    #- name: Upload the gfs_init.py netCDF output files to CIRRUS storage
-    #  run: |
-    #    wget https://github.com/peak/s5cmd/releases/download/v2.3.0/s5cmd_2.3.0_linux_amd64.deb
-    #    apt install ./s5cmd_2.3.0_linux_amd64.deb
-    #    s5cmd version
-    #    touch "$(date +%H-%M-%S).txt"
-    #    ls -lrth
-    #    s5cmd --endpoint-url https://s3.k8s.ucar.edu:5443 ls s3://model-predict-bucket/
-    #    s5cmd --no-verify-ssl --endpoint-url $AWS_ENDPOINT_URL cp --include '*.txt' . s3://model-predict-bucket
-    #    s5cmd --endpoint-url https://s3.k8s.ucar.edu:5443 ls s3://model-predict-bucket/
+      - name: Install CREDIT
+        # Same as a user's install (docs/source/quickstart.md); torch comes from PyPI.
+        # xesmf needs the ESMF/esmpy that the image provides via conda.
+        run: uv pip install -e . xesmf
+
+      - name: Check GPU
+        run: |
+          nvidia-smi
+          python -c "import torch; print('torch', torch.__version__, '| CUDA build:', torch.version.cuda); assert torch.cuda.is_available(), 'no GPU visible to torch'"
+
+      # credit check also existence-checks the config's training-data paths, so this fails
+      # if the runner can't see them, even though the realtime forecast doesn't need them.
+      - name: Validate config
+        run: credit check -c "$CI_CONFIG"
+
+      - name: Realtime forecast from GFS initial conditions
+        run: |
+          # Init time: the most recent 6-hourly GFS cycle already posted on NOMADS,
+          # found when the job runs.
+          INIT_TIME=$(bash tests/CI_CIRRUS/dateChange.sh)
+          echo "Init time: ${INIT_TIME}"
+
+          credit realtime -c "$CI_CONFIG" \
+            --init-time "$INIT_TIME" \
+            --steps "$FORECAST_STEPS" \
+            --save-dir "$FORECAST_DIR"
+
+          # Fail the job unless one forecast file was written per step. Needed because
+          # credit realtime saves files in background workers that print errors instead of
+          # raising them, so it can exit successfully even when no files were saved.
+          n_files=$(find "$FORECAST_DIR" -name 'pred_*.nc' | wc -l)
+          echo "Forecast files written: ${n_files} (expected ${FORECAST_STEPS})"
+          [ "$n_files" -eq "$FORECAST_STEPS" ]
