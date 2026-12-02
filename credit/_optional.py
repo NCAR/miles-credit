@@ -47,3 +47,14 @@ def is_available(module_name: str) -> bool:
     except ImportError:
         return False
     return True
+
+
+def default_sht_truncation(nlat, nlon, lmax=None, mmax=None):
+    """Return (lmax, mmax), filling in unset values with the untruncated sizes.
+
+    torch-harmonics 0.8.1 changed its default truncation for equiangular grids from
+    ``lmax = nlat`` to ``(nlat + 1) // 2``. Passing the sizes explicitly keeps spectral
+    resolution, and the shapes of lmax-sized SKEBS parameters in saved checkpoints, the same
+    whichever torch-harmonics version is installed.
+    """
+    return (nlat if lmax is None else lmax), (nlon // 2 + 1 if mmax is None else mmax)

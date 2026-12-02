@@ -15,7 +15,7 @@ from torch.nn.parameter import Parameter
 from torch.distributions.multivariate_normal import MultivariateNormal
 from credit.transforms import load_transforms
 from credit.physics_constants import RAD_EARTH, PI
-from credit._optional import require
+from credit._optional import default_sht_truncation, require
 
 import logging
 
@@ -448,6 +448,7 @@ class SKEBS(nn.Module):
         for both scalar and vector fields.
         """
         th = require("torch_harmonics", "SKEBS")
+        self.lmax, self.mmax = default_sht_truncation(self.nlat, self.nlon, self.lmax, self.mmax)
         RealSHT, InverseRealSHT, InverseRealVectorSHT = th.RealSHT, th.InverseRealSHT, th.InverseRealVectorSHT
         clenshaw_curtiss_weights = th.quadrature.clenshaw_curtiss_weights
 

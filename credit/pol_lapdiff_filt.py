@@ -4,7 +4,7 @@ import gc
 import numpy as np
 import torch
 
-from credit._optional import require
+from credit._optional import default_sht_truncation, require
 
 
 def polfiltT(D, inddo):
@@ -150,6 +150,7 @@ class Diffusion_and_Pole_Filter:
         for both scalar and vector fields.
         """
         harmonics = require("torch_harmonics", "Diffusion_and_Pole_Filter")
+        self.lmax, self.mmax = default_sht_truncation(self.nlat, self.nlon, self.lmax, self.mmax)
         # Initialize spherical harmonics transformation objects
         self.sht = harmonics.RealSHT(self.nlat, self.nlon, self.lmax, self.mmax, self.grid, csphase=False).to(
             self.device

@@ -77,7 +77,13 @@ uv pip install -e ".[develop]"
 Spherical-harmonic features (the gen1 SKEBS postblock, `spherical` ensemble noise, the pole/diffusion
 filter, and spectral verification) need the optional `spectral` extra, which installs `torch-harmonics`
 and `segmentation-models-pytorch`: `uv pip install "miles-credit[spectral]"`. The `develop` extra
-already includes it. The `unet` and `unet_downscaling` models moved to
+already includes it.
+
+torch-harmonics 0.9.x wheels each support exactly one torch minor version (0.9.4 needs torch 2.14), and
+0.8.0 is built from source against whatever torch you have. Without a torch pin, pip or uv may
+**replace your installed torch** to fit the newest wheel. To keep your torch, pin it in the same command,
+e.g. `uv pip install "miles-credit[spectral]" "torch==$(python -c 'import torch; print(torch.__version__)')"`.
+Check the result with `python -c "import torch_harmonics"`. The `unet` and `unet_downscaling` models moved to
 [credit-zoo](https://github.com/NCAR/credit-zoo).
 ```
 
