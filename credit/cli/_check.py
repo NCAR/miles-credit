@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from credit.config_paths import resolve_config_paths
+
 from ._common import _PBS_DEFAULTS, _PBS_QUEUES, _nonblank, auto_mem, site_default_mem, torchrun_args_error
 
 # Field types that reach the model as input but are never predicted — together
@@ -226,7 +228,7 @@ def _n_levels_for_source(src_conf: dict, model_levels) -> int | None:
 
 def _load_config(path: str, rep: _Report) -> dict | None:
     if not os.path.isfile(path):
-        rep.error("config", f"File not found: {path}")
+        rep.error("config", f"File not found: {os.path.abspath(path)}")
         return None
     try:
         # FullLoader (not safe_load) matches what train_gen2.py uses, so merge
@@ -1698,10 +1700,19 @@ def _check_torchrun_args(conf: dict, rep: _Report) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
+def _run_checks(conf: dict, rep: _Report, deep: bool = False, config_path: str | None = None) -> None:
+    """Run every check on *conf*. Given *config_path*, relative paths in *conf* are first resolved in place
+    (and warned about), so the existence checks look where the job will."""
     _check_top_level(conf, rep)
     if _detect_generation(conf, rep) == "gen1":
         return
+    if config_path is not None:
+        for where, original, resolved in resolve_config_paths(conf, config_path):
+            rep.warn(
+                where,
+                f"Relative path '{original}' resolves against the config's directory: {resolved}",
+                fix="Use an absolute or $VAR-based path to make it explicit.",
+            )
 
     # Custom classes registered by the config must be importable before any
     # registry lookup, or a valid custom type looks like a typo.
@@ -1753,7 +1764,7 @@ def _check(args: argparse.Namespace) -> None:
     rep = _Report(args.config)
     conf = _load_config(args.config, rep)
     if conf is not None:
-        _run_checks(conf, rep, deep=getattr(args, "deep", False))
+        _run_checks(conf, rep, deep=getattr(args, "deep", False), config_path=args.config)
     if getattr(args, "json", False):
         print(json.dumps(rep.to_dict(), indent=2))
     else:
