@@ -8,8 +8,11 @@ modules blocked in ``sys.modules``, so it passes or fails the same whether or no
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _BLOCK_OPTIONAL = textwrap.dedent(
     """
@@ -26,6 +29,7 @@ def _run(code):
         capture_output=True,
         text=True,
         timeout=300,
+        cwd=REPO_ROOT,  # tests read repo-relative config paths
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     return result.stdout
@@ -84,3 +88,42 @@ def test_skebs_without_extra_raises_actionable_error():
         """
     )
     assert out.split() == ["ok", "ok"]
+
+
+def test_parser_rejects_skebs_without_extra():
+    """The gen1 parser fails up front, with the install hint, when SKEBS is on but torch-harmonics is missing."""
+    out = _run(
+        """
+        import yaml
+        from credit.parser import credit_main_parser
+
+        with open("config/gen_1/applications/other_models/wxformer_1dg_test.yml") as f:
+            conf = yaml.safe_load(f)
+        post_conf = conf["model"].setdefault("post_conf", {})
+        post_conf["activate"] = True
+        post_conf["skebs"] = {"activate": True, "freeze_base_model_weights": True}
+        try:
+            credit_main_parser(conf)
+        except ImportError as err:
+            assert "miles-credit[spectral]" in str(err), err
+            assert "skebs" in str(err).lower(), err
+            print("ok")
+        """
+    )
+    assert out.split() == ["ok"]
+
+
+def test_moved_model_class_attribute_points_to_credit_zoo():
+    """``from credit.models import SegmentationModel`` names credit-zoo and the custom_objects block to use."""
+    out = _run(
+        """
+        try:
+            from credit.models import SegmentationModel  # noqa: F401
+        except ImportError as err:
+            msg = str(err)
+            assert "credit-zoo" in msg, msg
+            assert "module_path: credit_zoo.models.unet.unet" in msg, msg
+            print("ok")
+        """
+    )
+    assert out.split() == ["ok"]

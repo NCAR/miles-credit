@@ -119,7 +119,7 @@ _CLASS_SOURCES = {
 }
 
 # Models that moved to credit-zoo (https://github.com/NCAR/credit-zoo) so that core CREDIT does not
-# depend on segmentation-models-pytorch. Maps the old config key → (zoo module path, class name, old class name).
+# depend on segmentation-models-pytorch. Maps the old config key → (zoo module path, class name).
 _MOVED_TO_CREDIT_ZOO = {
     "unet": ("credit_zoo.models.unet.unet", "SegmentationModel"),
     "unet_downscaling": ("credit_zoo.models.unet_downscaling.unet_downscaling", "DownscalingSegmentationModel"),
@@ -161,7 +161,9 @@ def __getattr__(name):
             raise AttributeError(f"Cannot import {name!r}: optional dependencies missing.") from exc
     for model_type, (_, class_name) in _MOVED_TO_CREDIT_ZOO.items():
         if name == class_name:
-            raise AttributeError(_moved_to_credit_zoo_message(model_type))
+            # ImportError, not AttributeError: `from credit.models import X` replaces an AttributeError from
+            # __getattr__ with a generic "cannot import name" error and drops the migration message.
+            raise ImportError(_moved_to_credit_zoo_message(model_type), name=name)
     raise AttributeError(f"module 'credit.models' has no attribute {name!r}")
 
 

@@ -55,6 +55,9 @@ jobs:
           uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu --system
           uv pip install ".[develop]" --system
           uv pip install pytest pytest-cov --system
+      - name: Check the spectral extra imports
+        run: |
+          python -c "import torch, torch_harmonics, segmentation_models_pytorch as smp; print('torch', torch.__version__, '| torch-harmonics', torch_harmonics.__version__, '| smp', smp.__version__)"
     #      pip install xesmf
       - name: Run tests
         run: |
