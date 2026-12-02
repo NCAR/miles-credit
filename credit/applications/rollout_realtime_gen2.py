@@ -35,6 +35,7 @@ import pandas as pd
 import numpy as np
 import torch
 import xarray as xr
+from torch.utils.data import default_collate
 from tqdm import tqdm
 
 from credit.datasets.gen_2.local import LocalDataset
@@ -149,9 +150,15 @@ def _build_output_denorm(conf, device, dtype=torch.float32):
     )
 
 
-def _sample_to_batch(sample):
-    """Add batch dim and wrap LocalDataset sample for preblock input."""
-    return {"era5": {"input": {k: v.unsqueeze(0) for k, v in sample["input"].items()}, "metadata": sample["metadata"]}}
+def _sample_to_batch(sample, source_name):
+    """Turn one LocalDataset sample into a batch of one for the preblocks.
+
+    Collates the sample the way the training DataLoader does (tensors gain a batch dim,
+    metadata ints become tensors), then nests it as ``{data_type: {source_name: ...}}``,
+    the layout MultiSourceDataset produces and the concat preblock expects.
+    """
+    batch = default_collate([sample])
+    return {data_type: {source_name: data} for data_type, data in batch.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -326,8 +333,8 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
 
     # ---- Load full initial state ----
     sample_full = dataset[(init_time, 0)]
-    batch_full = _sample_to_batch(sample_full)
-    x = apply_preblocks(preblocks, batch_full, device=device)["input"].float()  # (1, C_in, 1, H, W)
+    batch_full = _sample_to_batch(sample_full, dataset.curr_source_name)
+    x = apply_preblocks(preblocks, batch_full, device=device)["x"].float()  # (1, C_in, 1, H, W)
 
     results = []
     x_init = None
@@ -362,8 +369,8 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
             if step < n_steps:
                 t_next = init_time + step * dt
                 sample_frc = dataset[(t_next, 1)]  # only dynamic_forcing
-                batch_frc = _sample_to_batch(sample_frc)
-                x_frc = apply_preblocks(preblocks, batch_frc, device=device)["input"].float()
+                batch_frc = _sample_to_batch(sample_frc, dataset.curr_source_name)
+                x_frc = apply_preblocks(preblocks, batch_frc, device=device)["x"].float()
                 # Pass the FULL prediction: update_x indexes the prognostic
                 # channels via each group's src_slice, which with multiple
                 # sources are not a leading contiguous block.
