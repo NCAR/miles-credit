@@ -136,12 +136,13 @@ def test_clean_config_reports_no_errors(conf):
     assert rep.exit_code() == 0
 
 
-def test_missing_scaler_is_a_warning_not_an_error(conf):
+def test_missing_scaler_is_info_not_a_warning(conf):
     """A not-yet-fitted scaler is expected before `credit preprocess`."""
     rep = _run(conf)
-    assert any("scaler_path" in w for w in _wheres(rep, "warning"))
+    assert any("scaler_path" in w for w in _wheres(rep, "info"))
+    assert not any("scaler_path" in w for w in _wheres(rep, "warning"))
     assert rep.exit_code() == 0
-    assert rep.exit_code(strict=True) == 1
+    assert rep.exit_code(strict=True) == 0
 
 
 # ===========================================================================
@@ -337,6 +338,39 @@ def test_flatten_to_tensor_missing_spatial_variables_errors(conf):
     rep = _run(conf)
     assert "postblocks.per_step.flatten" in _wheres(rep)
     assert "spatial_variables" in _text(rep)
+
+
+def _water_fixer_block(**units):
+    args = {
+        "q_var": "ERA5/prognostic/3d/Q",
+        "sp_var": "ERA5/prognostic/2d/SP",
+        "precip_var": "ERA5/diagnostic/2d/TP",
+        "evapor_var": "ERA5/diagnostic/2d/TP",
+        "lead_time_periods": 6,
+        **units,
+    }
+    return {"type": "global_water_fixer", "args": args}
+
+
+def test_water_fixer_valid_units_ok(conf):
+    conf["postblocks"]["per_step"]["water"] = _water_fixer_block(
+        precip_units="m s-1", evapor_units="kg m-2 s-1", evapor_positive_up=True
+    )
+    rep = _run(conf)
+    assert not any(w.startswith("postblocks.per_step.water") for w in _wheres(rep)), _text(rep)
+
+
+def test_water_fixer_unknown_units_errors(conf):
+    conf["postblocks"]["per_step"]["water"] = _water_fixer_block(precip_units="m/s")
+    rep = _run(conf)
+    assert "postblocks.per_step.water.args.precip_units" in _wheres(rep)
+    assert "'m s-1'" in _text(rep)
+
+
+def test_net_energy_fixer_unknown_flux_units_errors(conf):
+    conf["postblocks"]["per_step"]["energy"] = {"type": "GlobalNetEnergyFixer", "args": {"flux_units": "W/m2"}}
+    rep = _run(conf)
+    assert "postblocks.per_step.energy.args.flux_units" in _wheres(rep)
 
 
 def test_block_without_type(conf):
@@ -844,6 +878,116 @@ def test_checks_do_not_mutate_the_config(conf):
     assert conf == before
 
 
+@pytest.mark.parametrize(
+    ("pbs", "env_account", "severity"),
+    [
+        ({"queue": "main"}, None, "warning"),  # submit would fail: nothing to charge
+        ({"queue": "main"}, "ENV_ACCOUNT", "info"),  # $PBS_ACCOUNT covers it
+        ({"queue": "main", "project": "ABCD0001"}, None, None),
+        ({"queue": "main", "project": "ABCD0001"}, "ABCD0001", None),  # agree: nothing to say
+        ({"queue": "main", "project": "ABCD0001"}, "ENV_ACCOUNT", "info"),  # config overrides env
+        ({"queue": "main", "account": "ABCD0001"}, "ENV_ACCOUNT", "info"),  # alias too
+    ],
+)
+def test_pbs_account_resolution(conf, monkeypatch, pbs, env_account, severity):
+    if env_account:
+        monkeypatch.setenv("PBS_ACCOUNT", env_account)
+    else:
+        monkeypatch.delenv("PBS_ACCOUNT", raising=False)
+    conf["pbs"] = pbs
+    rep = _run(conf)
+    found = {f.severity for f in rep.findings if f.where == "pbs.project"}
+    assert found == ({severity} if severity else set())
+
+
+def test_slurm_only_block_reports_account(conf, monkeypatch):
+    # A config with only a slurm: block (no pbs:) still gets its account reported.
+    monkeypatch.setenv("SLURM_ACCOUNT", "m0000_g")
+    conf.pop("pbs", None)
+    conf["slurm"] = {"conda": "credit", "partition": "gpu"}
+    found = [f for f in _run(conf).findings if f.where == "pbs.project"]
+    assert [f.severity for f in found] == ["info"] and "m0000_g" in found[0].message
+
+
+@pytest.mark.parametrize(("env_account", "needle"), [(None, "SLURM_ACCOUNT"), ("m0000_g", "m0000_g")])
+def test_slurm_account_message_is_scheduler_aware(conf, monkeypatch, env_account, needle):
+    # A Perlmutter block (written under pbs: by `credit begin`) resolves $SLURM_ACCOUNT, not $PBS_ACCOUNT.
+    monkeypatch.setenv("PBS_ACCOUNT", "PBS_ONLY")
+    if env_account:
+        monkeypatch.setenv("SLURM_ACCOUNT", env_account)
+    else:
+        monkeypatch.delenv("SLURM_ACCOUNT", raising=False)
+    conf["pbs"] = {"constraint": "gpu", "qos": "regular", "job_name": "j", "walltime": "01:00:00", "queue": "main"}
+    found = [f for f in _run(conf).findings if f.where == "pbs.project"]
+    assert [f.severity for f in found] == ["info"]
+    text = found[0].message + (found[0].fix or "")
+    assert needle in text and "PBS_ACCOUNT" not in text
+
+
+@pytest.mark.parametrize(("env_account", "expect_info"), [(None, True), ("", True), ("ENV0001", False)])
+def test_no_pbs_block_notes_missing_account(conf, monkeypatch, env_account, expect_info):
+    # No pbs: block (e.g. a laptop config): INFO only, never a warning, and silent when $PBS_ACCOUNT is set.
+    if env_account is None:
+        monkeypatch.delenv("PBS_ACCOUNT", raising=False)
+    else:
+        monkeypatch.setenv("PBS_ACCOUNT", env_account)
+    conf.pop("pbs", None)
+    conf.pop("slurm", None)
+    found = [f for f in _run(conf).findings if f.where == "pbs.project"]
+    assert [f.severity for f in found] == (["info"] if expect_info else [])
+
+
+# ===========================================================================
+# wxformer_simple: data-derived model shapes
+# ===========================================================================
+
+
+def _simple_conf(conf, **model):
+    conf["model"] = {"type": "wxformer_simple", "dim": 32, "depth": 1, **model}
+    return conf
+
+
+def test_wxformer_simple_without_channel_keys_is_clean(conf):
+    rep = _run(_simple_conf(conf))
+    assert _wheres(rep) == set(), _text(rep)
+    assert "model" not in _wheres(rep, "warning")
+    info = _text(rep, "info")
+    # T, Q x 2 levels + SP + tisr + lsm = 7 in; T, Q x 2 levels + SP + TP = 6 out
+    assert "7 input channel(s) x 1 frame(s) -> 6 output channel(s)" in info
+    assert "multiple of 64" in info
+    assert "dim 32/64/128/256" in info and "global windows 8/4/2/1" in info
+    assert "stage-0 kernels [4, 8, 16, 32]" in info
+
+
+def test_wxformer_simple_deep_builds_and_runs(conf):
+    rep = _run(_simple_conf(conf), deep=True)
+    assert "model" not in _wheres(rep), _text(rep)
+
+
+def test_wxformer_simple_warns_about_redundant_keys(conf):
+    rep = _run(_simple_conf(conf, image_height=721, image_width=1440))
+    assert "model" in _wheres(rep, "warning")
+    assert "image_height, image_width" in _text(rep, "warning")
+    assert "768x1472" in _text(rep, "info")
+
+
+def test_wxformer_simple_bad_architecture_is_an_error(conf):
+    rep = _run(_simple_conf(conf, global_window_size=6))
+    assert "model" in _wheres(rep)
+    assert "multiple of 8" in _text(rep)
+
+
+def test_wxformer_simple_per_stage_list_is_an_error(conf):
+    rep = _run(_simple_conf(conf, depth=[2, 2, 8, 2], cross_embed_strides=[2, 2, 2, 2]))
+    assert "model" in _wheres(rep)
+    assert "cross_embed_strides" in _text(rep)
+
+
+def test_wxformer_simple_unpaddable_grid_is_an_error(conf):
+    rep = _run(_simple_conf(conf, image_height=20, image_width=64))
+    assert "model.padding" in _wheres(rep)
+
+
 # ===========================================================================
 # Fitted scaler statistics
 # ===========================================================================
@@ -938,6 +1082,46 @@ def test_log_variance_weight_skipped_without_exp_transform(conf, tmp_path):
     assert not _log_variance_warnings(_run(conf))
 
 
+def _square_transform_q(conf):
+    for name, key in (("square", "y_processed"), ("square_target", "y_target_processed")):
+        conf["postblocks"]["per_step"][name] = {
+            "type": "square_transform",
+            "args": {"variables": ["ERA5/prognostic/3d/Q"], "key": key},
+        }
+
+
+def test_sqrt_variance_weight_warns_without_physical_stats(conf, tmp_path):
+    """A square_transformed variable without the sidecar is weighted by an estimate."""
+    _square_transform_q(conf)
+    _write_standard_scaler(tmp_path / "scaler.json", [3.0, 4.0], [0.25, 0.5])
+    found = _log_variance_warnings(_run(conf))
+    assert len(found) == 1 and found[0].where == "loss.args.var_weighting", found
+    assert "ERA5/prognostic/3d/Q" in found[0].message and "square_transformed" in found[0].message
+    assert "zero-inflated" not in found[0].message
+    assert "variable_weights" in found[0].fix and "credit preprocess" in found[0].fix
+
+
+def test_sqrt_variance_weight_flags_zero_inflated_fields(conf, tmp_path):
+    """A sqrt-space spread larger than the mean marks the estimate as least reliable."""
+    _square_transform_q(conf)
+    _write_standard_scaler(tmp_path / "scaler.json", [0.01, 4.0], [0.25, 0.5])
+    found = _log_variance_warnings(_run(conf))
+    assert len(found) == 1 and "zero-inflated" in found[0].message, found
+
+
+def test_sqrt_variance_weight_silent_with_exact_physical_stats(conf, tmp_path):
+    _square_transform_q(conf)
+    _write_standard_scaler(tmp_path / "scaler.json", [3.0, 4.0], [0.25, 0.5])
+    _write_standard_scaler(tmp_path / "scaler_physical.json", [9.0, 16.0], [9.0, 32.0])
+    assert not _log_variance_warnings(_run(conf)), _text(_run(conf), "warning")
+
+
+def test_sqrt_variance_weight_skipped_without_square_transform(conf, tmp_path):
+    """A sqrt-space loss scores in sqrt units, so the scaler variance applies as-is."""
+    _write_standard_scaler(tmp_path / "scaler.json", [3.0, 4.0], [0.25, 0.5])
+    assert not _log_variance_warnings(_run(conf))
+
+
 # ===========================================================================
 # Gradient clipping
 # ===========================================================================
@@ -966,3 +1150,67 @@ def test_dynamic_grad_clip_ignored_without_dynamic_warns(conf):
     conf["trainer"]["grad_max_norm"] = 1.0
     conf["trainer"]["dynamic_grad_clip"] = {"factor": 3.0}
     assert "trainer.dynamic_grad_clip" in _wheres(_run(conf), "warning")
+
+
+# ---------------------------------------------------------------------------
+# pbs.mem — config-derived memory estimate
+# ---------------------------------------------------------------------------
+
+
+def _mem_findings(conf):
+    from credit.cli._check import _check_pbs
+
+    rep = _Report("test.yml")
+    _check_pbs(conf, rep)
+    return [f for f in rep.findings if f.where == "pbs.mem"]
+
+
+def _big_conf(tmp_path, gib_per_channel, **pbs):
+    """_base_conf (13 channels per sample) on a grid where one float32 channel is *gib_per_channel* GiB."""
+    conf = _base_conf(tmp_path)
+    conf["model"]["image_height"] = 1
+    conf["model"]["image_width"] = int(gib_per_channel * 2**28)
+    conf["trainer"].update(thread_workers=0, valid_thread_workers=0)
+    conf["pbs"] = {"project": "X", "job_name": "j", "walltime": "01:00:00", "ngpus": 4, **pbs}
+    return conf
+
+
+def test_mem_gb_parses_pbs_units():
+    from credit.cli._check import _mem_gb
+
+    assert [_mem_gb(v) for v in ("480GB", "1tb", "512mb", " 64 gb ")] == [480, 1024, 0.5, 64]
+    assert _mem_gb("auto") is None and _mem_gb(None) is None
+
+
+def test_pbs_mem_auto_reports_the_request(tmp_path):
+    (finding,) = _mem_findings(_big_conf(tmp_path, 0.01, queue="main", mem="auto"))
+    assert finding.severity == "info"
+    assert "will request 480GB per node for training" in finding.message
+    assert "--gpus" in finding.message
+
+
+def test_request_below_estimate_warns(tmp_path):
+    # (2 loaders x 13 GiB + 4) x 4 GPUs x 1.3 = 156 GB: over 64GB, under a Casper node.
+    (finding,) = _mem_findings(_big_conf(tmp_path, 1.0, queue="casper", gpu_type="a100_80gb", mem="64GB"))
+    assert finding.severity == "warning" and "pbs.mem 64GB is below the estimated" in finding.message
+    assert "mem: auto" in finding.fix
+    assert _mem_findings(_big_conf(tmp_path, 1.0, queue="casper", gpu_type="a100_80gb", mem="256GB")) == []
+    # unset mem is compared with the site default: 64GB for one Casper GPU vs (26 x 3 + 4) x 1.3 = 107 GB
+    (finding,) = _mem_findings(_big_conf(tmp_path, 3.0, queue="casper", gpu_type="a100_80gb", ngpus=1))
+    assert "pbs.mem is unset, so `credit submit` requests 64GB" in finding.message
+
+
+def test_estimate_over_a_node_warns_once(tmp_path):
+    (finding,) = _mem_findings(_big_conf(tmp_path, 20.0, queue="main", mem="480GB"))
+    assert "more than one derecho node offers" in finding.message
+    info, warning = _mem_findings(_big_conf(tmp_path, 20.0, queue="casper", mem="auto"))
+    assert "will request 704GB" in info.message
+    assert "pbs.gpu_type" in warning.fix
+
+
+def test_unknown_cluster_still_reports_memory(tmp_path):
+    (finding,) = _mem_findings(_big_conf(tmp_path, 0.01, mem="auto"))  # no queue
+    assert finding.severity == "info"
+    assert "on Casper" in finding.message and "on Derecho" in finding.message
+    (finding,) = _mem_findings(_big_conf(tmp_path, 0.01, queue="gpudev", mem="100GB"))  # both clusters
+    assert "was not compared" in finding.message

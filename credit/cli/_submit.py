@@ -11,12 +11,16 @@ import textwrap
 
 import yaml
 
+from credit.pbs import DERECHO_MPICH_GTL_FIX, PBSDSH_DERECHO_MODULES, _pbsdsh_launch_block
+
 from ._common import (
     _PBS_DEFAULTS,
     _SLURM_CLUSTER_DEFAULTS,
     _SLURM_DEFAULTS,
     _repo_root,
+    _nonblank,
     _resolve_torchrun,
+    auto_mem,
     casper_mem,
     queue_cluster_error,
     torchrun_args_error,
@@ -101,6 +105,10 @@ def _load_pbs_config(config_path: str) -> dict:
     return pbs
 
 
+# Shown in --dry-run output when no account resolves; a real submit exits instead.
+_UNSET_ACCOUNT = "<UNSET>"
+
+
 def _resolve_pbs_opts(args: argparse.Namespace, pbs_cfg: dict) -> argparse.Namespace:
     """Return a copy of *args* with None fields filled from *pbs_cfg* then cluster defaults."""
     r = copy.copy(args)
@@ -115,8 +123,25 @@ def _resolve_pbs_opts(args: argparse.Namespace, pbs_cfg: dict) -> argparse.Names
     d = _PBS_DEFAULTS["casper" if is_casper else "derecho"]
 
     r.account = _first(
-        args.account, pbs_cfg.get("project") or pbs_cfg.get("account"), os.environ.get("PBS_ACCOUNT"), d["account"]
+        _nonblank(args.account),
+        _nonblank(pbs_cfg.get("project")) or _nonblank(pbs_cfg.get("account")),
+        _nonblank(os.environ.get("PBS_ACCOUNT")),
+        d["account"],
     )
+    if not r.account:
+        how = (
+            "Set one of (highest priority first):\n"
+            "  credit submit --account <PROJECT> ...\n"
+            "  pbs:\n    project: <PROJECT>      # in the config\n"
+            "  export PBS_ACCOUNT=<PROJECT>"
+        )
+        if getattr(args, "dry_run", False):
+            # A preview shouldn't need an account; show a placeholder and say how to set one.
+            print(f"WARNING: no PBS account; the preview shows {_UNSET_ACCOUNT}. {how}", file=sys.stderr)
+            r.account = _UNSET_ACCOUNT
+        else:
+            print(f"ERROR: no PBS account to charge. {how}", file=sys.stderr)
+            sys.exit(1)
     r.walltime = _first(args.walltime, pbs_cfg.get("walltime"), d["walltime"])
     r.gpus = int(_first(args.gpus, pbs_cfg.get("ngpus") or pbs_cfg.get("gpus"), d["gpus"]))
     r.nodes = int(_first(args.nodes, pbs_cfg.get("nodes"), d["nodes"]))
@@ -133,9 +158,14 @@ def _resolve_pbs_opts(args: argparse.Namespace, pbs_cfg: dict) -> argparse.Names
     r.gpu_type = _first(args.gpu_type, pbs_cfg.get("gpu_type"), d["gpu_type"])
     # On Casper the memory ask scales with the fraction of the node's GPUs in use
     # (64GB for one GPU up to the whole node's memory for all of them); an explicit
-    # --mem / pbs.mem always wins.
+    # --mem / pbs.mem always wins.  ``auto`` (from either) sizes it from the config instead.
     fallback_mem = casper_mem(r.gpus, r.gpu_type) if is_casper else d["mem"]
-    r.mem = _first(args.mem, pbs_cfg.get("mem"), fallback_mem)
+    cli_mem = None if _is_auto(args.mem) else args.mem
+    pbs_mem = None if _is_auto(pbs_cfg.get("mem")) else pbs_cfg.get("mem")
+    if cli_mem is None and (_is_auto(args.mem) or _is_auto(pbs_cfg.get("mem"))):
+        # Rollout / realtime (and an inestimable config) keep the configured or default request.
+        pbs_mem = _auto_mem_request(args, r) or pbs_mem
+    r.mem = _first(cli_mem, pbs_mem, fallback_mem)
     r.conda_env = _first(args.conda_env, pbs_cfg.get("conda") or pbs_cfg.get("conda_env"))
     r.torchrun_args = _resolve_torchrun_args(args, pbs_cfg, "pbs")
     r.job_name = pbs_cfg.get("job_name", d["job_name"])
@@ -147,6 +177,37 @@ def _resolve_pbs_opts(args: argparse.Namespace, pbs_cfg: dict) -> argparse.Names
             r.torchrun_args,
         )
     return r
+
+
+def _is_auto(mem) -> bool:
+    return str(mem).strip().lower() == "auto"
+
+
+def _auto_mem_request(args: argparse.Namespace, r: argparse.Namespace) -> str | None:
+    """Resolve ``pbs.mem: auto`` from the config (train / preprocess); None means use the default."""
+    mode = getattr(args, "submit_mode", "train")
+    if mode not in ("train", "preprocess"):
+        return None
+    try:
+        with open(args.config) as f:
+            conf = yaml.safe_load(f) or {}
+    except Exception:  # noqa: BLE001 — an unreadable config is reported elsewhere
+        return None
+    # Preprocess only fits scalers on the training data, so it has no validation loader.
+    estimate = auto_mem(conf, args.cluster, r.gpus, r.gpu_type, include_validation=mode == "train")
+    if estimate is None:
+        logger.warning("mem: auto — nothing to estimate memory from in the config; using the default request.")
+        return None
+    if estimate.exceeds_node:
+        logger.warning(
+            "Memory (mem: auto): %s = %s. The job likely needs more than one node offers; "
+            "reduce trainer.train_batch_size, thread_workers or prefetch_factor, or use fewer levels.",
+            estimate.mem,
+            estimate.explanation,
+        )
+    else:
+        logger.info("Memory (mem: auto): %s = %s.", estimate.mem, estimate.explanation)
+    return estimate.mem
 
 
 # ---------------------------------------------------------------------------
@@ -234,16 +295,18 @@ def _resolve_slurm_opts(args: argparse.Namespace, slurm_cfg: dict) -> argparse.N
     # Layer any per-cluster overrides (e.g. Perlmutter) on top of the generic defaults.
     d = {**_SLURM_DEFAULTS, **_SLURM_CLUSTER_DEFAULTS.get(getattr(args, "cluster", ""), {})}
     r.account = _first(
-        args.account,
-        slurm_cfg.get("project") or slurm_cfg.get("account"),
-        os.environ.get("SLURM_ACCOUNT"),
+        _nonblank(args.account),
+        _nonblank(slurm_cfg.get("project")) or _nonblank(slurm_cfg.get("account")),
+        _nonblank(os.environ.get("SLURM_ACCOUNT")),
         d["account"],
     )
     r.walltime = _first(args.walltime, slurm_cfg.get("walltime"), d["walltime"])
     r.gpus = int(_first(args.gpus, slurm_cfg.get("ngpus") or slurm_cfg.get("gpus"), d["gpus"]))
     r.nodes = int(_first(args.nodes, slurm_cfg.get("nodes"), d["nodes"]))
     r.cpus = int(_first(args.cpus, slurm_cfg.get("ncpus") or slurm_cfg.get("cpus"), d["cpus"]))
-    r.mem = _first(args.mem, slurm_cfg.get("mem"), d["mem"])
+    # ``auto`` is PBS-only; on SLURM it means the site default.
+    slurm_mem = slurm_cfg.get("mem")
+    r.mem = _first(*(None if _is_auto(m) else m for m in (args.mem, slurm_mem)), d["mem"])
     # --queue doubles as the SLURM partition selector.
     r.partition = _first(args.queue, slurm_cfg.get("partition") or slurm_cfg.get("queue"), d["partition"])
     r.queue = r.partition
@@ -629,8 +692,6 @@ def _derecho_pbsdsh_script(
     torchrun invocation; the per-node script is written through an unquoted heredoc, so
     any ``$`` in it expands on the mother-superior node when that script is written.
     """
-    from credit.pbs import PBSDSH_DERECHO_MODULES, _pbsdsh_launch_block
-
     logs_dir = os.path.join(os.path.expandvars(save_loc), "logs") if save_loc else "."
     conda_env = args.conda_env
     torchrun = _resolve_torchrun(conda_env)
@@ -651,6 +712,7 @@ def _derecho_pbsdsh_script(
         module load {PBSDSH_DERECHO_MODULES}
 
         conda activate {args.conda_env}
+        {DERECHO_MPICH_GTL_FIX}
 
         echo "Nodes     : {args.nodes}"
         echo "GPUs/node : {args.gpus}"
@@ -741,6 +803,7 @@ def _build_pbs_script(
                         cuda/12.3.2 conda/latest cudnn/9.2.0.82-12 mkl/2025.0.1
 
             conda activate {args.conda_env}
+            {DERECHO_MPICH_GTL_FIX}
 
             REPO={repo}
             CONFIG={config}
@@ -818,6 +881,16 @@ def _compute_chain(args: argparse.Namespace) -> int:
         return 1
 
 
+def _account_label(args: argparse.Namespace) -> str:
+    """Return the account line for the job plan; a SLURM job with none charges the default allocation."""
+    account = getattr(args, "account", None)
+    if account:
+        return account
+    if getattr(args, "scheduler", "pbs") == "slurm":
+        return "(none; SLURM charges your default allocation)"
+    return _UNSET_ACCOUNT
+
+
 def _print_job_plan(args: argparse.Namespace, n_jobs: int) -> None:
     """Print a human-readable summary of what is about to be submitted."""
     from credit.trainers.preflight import estimate_dataloader_memory_gib
@@ -849,6 +922,7 @@ def _print_job_plan(args: argparse.Namespace, n_jobs: int) -> None:
         "  Account  : %s\n"
         "  Config   : %s\n"
         "  GPUs     : %s\n"
+        "  Memory   : %s per node\n"
         "  Walltime : %s per job\n"
         "  Chain    : %s\n"
         "  DataLoader memory est. : %s%s\n"
@@ -856,9 +930,10 @@ def _print_job_plan(args: argparse.Namespace, n_jobs: int) -> None:
         sep,
         sep,
         args.cluster,
-        getattr(args, "account", "unset"),
+        _account_label(args),
         getattr(args, "config", "unset"),
         gpu_str,
+        getattr(args, "mem", None) or "site default",
         args.walltime,
         chain_desc,
         mem_str,
@@ -940,6 +1015,7 @@ def _build_realtime_pbs_script(
                         cuda/12.3.2 conda/latest
 
             conda activate {args.conda_env}
+            {DERECHO_MPICH_GTL_FIX}
 
             REPO={repo}
             CONFIG={config}
@@ -1020,6 +1096,7 @@ def _build_preprocess_pbs_script(
                         cuda/12.3.2 conda/latest
 
             conda activate {args.conda_env}
+            {DERECHO_MPICH_GTL_FIX}
 
             REPO={repo}
             CONFIG={config}
@@ -1058,6 +1135,7 @@ def _do_submit_preprocess(args: argparse.Namespace) -> None:
         "  Config    : %s\n"
         "  Nodes     : %s\n"
         "  GPUs      : %s per node  (%s total)\n"
+        "  Memory    : %s per node\n"
         "  Walltime  : %s\n"
         "%s",
         sep,
@@ -1069,6 +1147,7 @@ def _do_submit_preprocess(args: argparse.Namespace) -> None:
         args.nodes,
         args.gpus,
         args.nodes * args.gpus,
+        getattr(args, "mem", None) or "site default",
         args.walltime,
         sep,
     )
@@ -1268,6 +1347,7 @@ def _build_rollout_pbs_script(
                         cuda/12.3.2 conda/latest
 
             conda activate {args.conda_env}
+            {DERECHO_MPICH_GTL_FIX}
 
             REPO={repo}
             CONFIG={config}
@@ -1355,7 +1435,11 @@ def _do_submit_rollout(args: argparse.Namespace) -> None:
         "mem": "128GB",
         "walltime": "06:00:00",
     }
-    merged_cfg = {**_rollout_defaults, **{k: v for k, v in sched_cfg.items() if v is not None}}
+    # pbs.mem: auto is sized for training; a rollout keeps its own default.
+    merged_cfg = {
+        **_rollout_defaults,
+        **{k: v for k, v in sched_cfg.items() if v is not None and not (k == "mem" and _is_auto(v))},
+    }
 
     if not hasattr(args, "nodes"):
         args.nodes = None

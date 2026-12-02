@@ -21,12 +21,13 @@ import difflib
 import inspect
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 
 import yaml
 
-from ._common import _PBS_QUEUES, torchrun_args_error
+from ._common import _PBS_DEFAULTS, _PBS_QUEUES, _nonblank, auto_mem, site_default_mem, torchrun_args_error
 
 # Field types that reach the model as input but are never predicted — together
 # they make up model.input_only_channels.
@@ -43,6 +44,9 @@ _UNIT_POSTBLOCKS = frozenset({"bridgescaler_transform", "exp_transform", "square
 # Lognormal / first-order physical-variance ratio above which an exp_transformed
 # variable's inverse-variance weight is flagged (3x ~ a log variance of 0.9).
 _LOG_VARIANCE_SPREAD_WARN = 3.0
+
+# Model type that measures its channel counts and grid from the data.
+_SIMPLE_MODEL = "wxformer_simple"
 
 _GEN1_TRAINERS = frozenset({"era5", "era5-gen1", "era5-ensemble", "ensemble-gen1"})
 
@@ -497,6 +501,37 @@ def _check_blocks(conf: dict, rep: _Report, deep: bool) -> None:
 
     _check_scaler_paths_unique(conf, rep)
     _check_scaler_spatial_variables_consistent(conf, rep)
+    _check_conservation_units(conf, rep)
+
+
+# Conservation postblocks whose unit args take a fixed set of strings, as
+# {registry types: (class attribute holding the allowed values, unit args)}.
+_CONSERVATION_UNIT_ARGS = {
+    ("global_water_fixer", "GlobalWaterFixer"): ("GlobalWaterFixer", "_WATER_UNITS", ("precip_units", "evapor_units")),
+    ("global_energy_fixer_net", "GlobalNetEnergyFixer"): ("GlobalNetEnergyFixer", "_FLUX_UNITS", ("flux_units",)),
+}
+
+
+def _check_conservation_units(conf: dict, rep: _Report) -> None:
+    """Validate the unit strings of the conservation fixers.
+
+    A wrong unit silently rescales a budget term by a factor of ``N_seconds``
+    or ``RHO_WATER``, so the fixer "corrects" toward the wrong budget instead of
+    failing. The constructors reject unknown strings, but only ``--deep``
+    constructs blocks (and that needs the statics file), so check them here.
+    """
+    from credit.postblock import conservation
+
+    for types, (cls_name, attr, arg_names) in _CONSERVATION_UNIT_ARGS.items():
+        allowed = getattr(getattr(conservation, cls_name), attr)
+        for where, args in _iter_bridgescaler_blocks(conf, "postblocks", ("per_step", "post_rollout"), types):
+            for arg in arg_names:
+                if arg in args and args[arg] not in allowed:
+                    rep.error(
+                        f"{where}.args.{arg}",
+                        f"Unknown {arg} {args[arg]!r}.{_suggest(str(args[arg]), allowed)}",
+                        fix=f"Valid: {', '.join(repr(u) for u in allowed)}",
+                    )
 
 
 def _iter_bridgescaler_blocks(
@@ -625,9 +660,31 @@ def _check_model(conf: dict, rep: _Report, deep: bool) -> None:
                 )
     if deep:
         try:
-            cls(**mconf)
+            model = cls(**mconf)
+            if getattr(model, "needs_materialize", False):
+                _materialize_for_check(conf, model)
         except Exception as exc:  # noqa: BLE001
             rep.error("model", f"'{mtype}' failed to construct: {type(exc).__name__}: {exc}")
+
+
+def _materialize_for_check(conf: dict, model) -> None:
+    """Build and run a data-sized model on zeros shaped like the configured data.
+
+    The real grid is unknown without reading data, so use the configured
+    ``image_height``/``image_width`` if present, else one padding multiple.
+    """
+    import torch
+
+    shapes = _simple_model_shapes(conf)
+    if shapes is None:
+        return
+    n_in, frames, n_out = shapes
+    mconf = conf.get("model") or {}
+    height = mconf.get("image_height") or model.divisor
+    width = mconf.get("image_width") or model.divisor
+    with torch.no_grad():
+        model.materialize(torch.zeros(1, n_in, frames, height, width), torch.zeros(1, n_out, 1, height, width))
+        model(torch.zeros(1, n_in, frames, height, width))
 
 
 def _check_model_geometry(conf: dict, rep: _Report) -> None:
@@ -639,6 +696,9 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
     opaque reshape error, so it is worth catching here.
     """
     mconf = conf.get("model") or {}
+    if mconf.get("type") == _SIMPLE_MODEL:
+        _check_simple_model_geometry(conf, rep)
+        return
     height, width = mconf.get("image_height"), mconf.get("image_width")
     strides = mconf.get("cross_embed_strides")
     if not strides:
@@ -740,6 +800,82 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
         "floor((n + 2*((k-s)//2) - k)/s) + 1, not an exact halving.)",
         fix=fix,
     )
+
+
+def _simple_model_shapes(conf: dict) -> tuple[int, int, int] | None:
+    """``(input channels per frame, frames, output channels)`` derived from ``data``.
+
+    Mirrors what ``wxformer_simple`` measures from the first preprocessed batch.
+    """
+    from credit.datasets.gen_2.channel_utils import ChannelSchema
+
+    try:
+        schema = ChannelSchema.from_config(conf)
+    except (KeyError, ValueError):
+        return None  # _check_channel_schema reports why
+    frames = max((e["n_time"] for e in schema.input_layout), default=1)
+    n_in = sum(e["n_levels"] for e in schema.input_layout)
+    n_out = sum(e["n_levels"] for e in schema.target_layout)
+    return n_in, frames, n_out
+
+
+def _check_simple_model_geometry(conf: dict, rep: _Report) -> None:
+    """wxformer_simple: validate the architecture and report what it will measure.
+
+    The grid size is unknown until the first batch, so the useful static facts are
+    whether the architecture constructs at all, which multiple the padded grid must
+    reach, and — when the grid size is known from leftover keys — the padding it
+    will pick.
+    """
+    from credit.models.wxformer.wxformer_simple import DATA_DERIVED_KEYS, WXFormerSimple, resolve_padding
+
+    mconf = {k: v for k, v in (conf.get("model") or {}).items() if k not in ("type", "post_conf")}
+    sources = _get(conf, "data", "source", default={}) or {}
+    levels_used = any(not (src or {}).get("levels") for src in sources.values())
+    legacy = sorted(k for k in mconf if k in DATA_DERIVED_KEYS and not (k == "levels" and levels_used))
+    if legacy:
+        rep.warn(
+            "model",
+            f"wxformer_simple measures {', '.join(legacy)} from the data; these keys are ignored "
+            "(apart from being checked against the data when the model is built).",
+            fix="Delete them from the model block.",
+        )
+    try:
+        model = WXFormerSimple(**{k: v for k, v in mconf.items() if k not in DATA_DERIVED_KEYS})
+    except (TypeError, ValueError) as exc:
+        rep.error("model", str(exc))
+        return
+
+    stages = model.stages
+    rep.info(
+        "model",
+        "wxformer_simple encoder stages: dim "
+        + "/".join(str(s["dim"]) for s in stages)
+        + f", depth {stages[0]['depth']} each, global windows "
+        + "/".join(str(s["global_window_size"]) for s in stages)
+        + f", local window {stages[0]['local_window_size']}, stage-0 kernels {stages[0]['cross_embed_kernel_sizes']} "
+        + f"(later stages {stages[1]['cross_embed_kernel_sizes']}), stride {stages[0]['stride']}.",
+    )
+    shapes = _simple_model_shapes(conf)
+    if shapes:
+        n_in, frames, n_out = shapes
+        rep.info(
+            "model",
+            f"wxformer_simple will measure {n_in} input channel(s) x {frames} frame(s) -> {n_out} output "
+            f"channel(s), and pad the grid to a multiple of {model.divisor}.",
+        )
+    height, width = mconf.get("image_height"), mconf.get("image_width")
+    if isinstance(height, int) and isinstance(width, int):
+        try:
+            pad_lat, pad_lon = resolve_padding(height, width, model.divisor, model.arch["padding"])
+        except ValueError as exc:
+            rep.error("model.padding", str(exc))
+        else:
+            rep.info(
+                "model.padding",
+                f"A {height}x{width} grid will be padded by lat {pad_lat} / lon {pad_lon} to "
+                f"{height + sum(pad_lat)}x{width + sum(pad_lon)}.",
+            )
 
 
 def _first_indivisible_stage(height, width, strides, kernels, global_ws, local_ws):
@@ -1076,10 +1212,10 @@ def _check_paths(conf: dict, rep: _Report) -> None:
         if os.path.exists(expanded):
             continue
         if "scaler" in where:
-            rep.warn(
+            rep.info(
                 where,
-                f"Scaler file does not exist yet: {expanded}",
-                fix="Run `credit preprocess -c <config>` to fit it before training.",
+                f"Scaler file not found yet: {expanded}",
+                fix="If you've just set up this config, run `credit preprocess -c <config>` to create it before training.",
             )
         else:
             rep.error(where, f"File not found: {expanded}")
@@ -1149,8 +1285,11 @@ def _check_scaler_stats(conf: dict, rep: _Report) -> None:
                 )
 
 
-def _check_log_variance_weights(conf: dict, rep: _Report) -> None:
-    """Warn where an ``exp_transform``ed variable's inverse-variance weight is unreliable.
+def _check_transformed_variance_weights(conf: dict, rep: _Report) -> None:
+    """Warn where a log- or sqrt-transformed variable's inverse-variance weight is unreliable.
+
+    Covers variables an ``exp_transform`` or ``square_transform`` postblock returns
+    to physical units in ``y_processed`` (``credit.losses.base.UNIT_TRANSFORMS``).
 
     The scaler of a log-transformed variable holds its log-space mean ``m`` and
     variance ``s2``; BaseLoss and the gen2 metrics turn them into a physical
@@ -1164,20 +1303,28 @@ def _check_log_variance_weights(conf: dict, rep: _Report) -> None:
     of magnitude too small, so the variable dominates the loss. Variables with exact
     physical-unit statistics in the scaler's ``*_physical.json`` sidecar (written
     by ``credit preprocess``) are weighted by those instead and are not flagged.
+
+    A sqrt-transformed variable without sidecar statistics is always flagged: its
+    physical variance is estimated as ``4 m^2 s2 + 2 s2^2`` from the sqrt-space
+    mean and variance (``_physical_variance_from_sqrt``), which is exact only when
+    the sqrt-space values are normal. The second term dominating (``s2 > 2 m^2``)
+    marks a zero-inflated field, where the estimate is least reliable.
     """
     import math
 
     import torch
 
     from credit.losses.base import (
+        UNIT_TRANSFORMS,
         _load_physical_scalers,
-        _matching_exp_spec,
+        _matching_unit_spec,
         _physical_variance_from_log,
+        _physical_variance_from_sqrt,
         _scaler_channel_variance,
-        exp_transform_specs,
+        unit_transform_specs,
     )
 
-    specs = exp_transform_specs(conf)
+    specs = unit_transform_specs(conf)
     if not specs:
         return
     sections = {}  # scaler path -> sections that weight by it
@@ -1216,16 +1363,17 @@ def _check_log_variance_weights(conf: dict, rep: _Report) -> None:
         )
         for source_scalers in target.values():
             for var_key, scaler in source_scalers.items():
-                spec = _matching_exp_spec(var_key, specs)
+                spec = _matching_unit_spec(var_key, specs)
                 var = _scaler_channel_variance(scaler)
                 if spec is None or var is None or not torch.isfinite(var).all() or var_key in physical:
                     continue
+                space = UNIT_TRANSFORMS[spec["type"]]["space"]
                 mean = getattr(scaler, "mean_x_", None)
                 if mean is None:
                     rep.warn(
                         where,
-                        f"'{var_key}' is exp_transformed back to physical units, but its scaler has no mean "
-                        f"to convert the log-space variance, so the {users} weight it with the log-space "
+                        f"'{var_key}' is {spec['type']}ed back to physical units, but its scaler has no mean "
+                        f"to convert the {space}-space variance, so the {users} weight it with the {space}-space "
                         "variance (orders of magnitude off).",
                         fix=(
                             f"{refit}, or set\n"
@@ -1234,6 +1382,27 @@ def _check_log_variance_weights(conf: dict, rep: _Report) -> None:
                     )
                     continue
                 mean = torch.as_tensor(mean, dtype=torch.float64).flatten()
+                if spec["type"] == "square_transform":
+                    estimate = _physical_variance_from_sqrt(mean, var)
+                    zero_inflated = bool((var.double() > 2 * mean**2).any())
+                    rep.warn(
+                        where,
+                        f"'{var_key}' is square_transformed back to physical units, but the scaler has no "
+                        f"physical-unit statistics for it, so its {users} weight uses a variance estimated "
+                        f"from the sqrt-space mean and variance ({float(estimate.mean()):.3g}, exact only if "
+                        "the sqrt-space values are normal)."
+                        + (
+                            " Its sqrt-space spread is large relative to its mean (a zero-inflated or strongly "
+                            "skewed field), where that estimate is least reliable."
+                            if zero_inflated
+                            else ""
+                        ),
+                        fix=(
+                            f"{refit}, or measure the variable's physical-unit variance V (level mean) and set\n"
+                            f"variable_weights:\n  {var_key}: {float(estimate.mean()):.3g} / V"
+                        ),
+                    )
+                    continue
                 s2 = var.double() * {"e": 1.0, "2": math.log(2.0), "10": math.log(10.0)}[spec["base"]] ** 2
                 first_order = _physical_variance_from_log(mean, var, spec["base"], spec["eps"])
                 lognormal = torch.expm1(s2) * torch.exp(s2) * first_order / s2.clamp_min(1e-300)
@@ -1343,9 +1512,50 @@ def _check_deep_loads(conf: dict, rep: _Report) -> None:
         )
 
 
+def _check_account(conf: dict, pbs: dict, rep: _Report) -> None:
+    """Report which account `credit submit` will charge, or that none resolves."""
+    # Perlmutter blocks (written by `credit begin` under pbs:) carry SLURM-only keys.
+    slurm = "slurm" in conf or any(k in pbs for k in ("constraint", "qos", "partition"))
+    env_var = "SLURM_ACCOUNT" if slurm else "PBS_ACCOUNT"
+    env_account = _nonblank(os.environ.get(env_var))
+    account = _nonblank(pbs.get("project")) or _nonblank(pbs.get("account"))
+    if account:
+        if env_account and env_account != account:
+            rep.info(
+                "pbs.project",
+                f"'{account}' overrides ${env_var} ({env_account}); `credit submit` will charge '{account}'.",
+                fix=f"Delete pbs.project to charge ${env_var} instead.",
+            )
+    elif env_account:
+        rep.info("pbs.project", f"Unset; `credit submit` will charge ${env_var} ({env_account}).")
+    elif slurm:
+        rep.info(
+            "pbs.project",
+            "No SLURM account; jobs will charge your default allocation.",
+            fix="project: <YOUR_ACCOUNT>   # or export SLURM_ACCOUNT",
+        )
+    else:
+        rep.warn(
+            "pbs.project",
+            "No PBS account: `credit submit` will fail unless you pass --account or export PBS_ACCOUNT.",
+            fix="project: <YOUR_ACCOUNT>   # or export PBS_ACCOUNT",
+        )
+
+
 def _check_pbs(conf: dict, rep: _Report) -> None:
     pbs = conf.get("pbs") or {}
     if not pbs:
+        # A SLURM-only config (`slurm:` block, no `pbs:`) still needs its account reported;
+        # the queue/gpu_type checks below are PBS-specific.
+        if conf.get("slurm"):
+            _check_account(conf, conf["slurm"], rep)
+        elif not _nonblank(os.environ.get("PBS_ACCOUNT")):
+            # INFO, not WARN: a laptop/workstation config has no pbs: block and never submits.
+            rep.info(
+                "pbs.project",
+                "No pbs: block and $PBS_ACCOUNT is unset; `credit submit` will need --account.",
+                fix="export PBS_ACCOUNT=<YOUR_ACCOUNT>   # or add pbs: {project: <YOUR_ACCOUNT>}",
+            )
         return
     # gpu_type is only used by the Casper template; leaving it unset requests any
     # NVIDIA GPGPU, which is a valid (and usually faster-queuing) choice.
@@ -1359,6 +1569,7 @@ def _check_pbs(conf: dict, rep: _Report) -> None:
     # machine this block was written for.  Say so — reusing a Derecho block on
     # Casper (or vice versa) is rejected by `credit submit`.
     queue = pbs.get("queue")
+    targets = []
     if queue:
         name = str(queue).split("@", 1)[0].strip().lower()
         targets = sorted(c for c, queues in _PBS_QUEUES.items() if name in queues)
@@ -1374,9 +1585,96 @@ def _check_pbs(conf: dict, rep: _Report) -> None:
                 f"'{name}' is a {targets[0].capitalize()} queue; "
                 f"`credit submit --cluster {targets[0]}` is the matching target.",
             )
-    for key in ("project", "job_name", "walltime", "queue"):
+    _check_account(conf, pbs, rep)
+    for key in ("job_name", "walltime", "queue"):
         if key not in pbs:
             rep.warn(f"pbs.{key}", f"'{key}' is unset; `credit submit` will fall back to a built-in default.")
+    if len(targets) == 1:
+        _check_pbs_memory(conf, pbs, targets[0], rep)
+    else:
+        _report_pbs_memory_unknown_cluster(conf, pbs, rep)
+
+
+def _mem_gb(value) -> float | None:
+    """A PBS memory string ("480GB", "1tb", "512mb") in GB, or None if it does not parse."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)b?\s*", str(value).lower())
+    if not match:
+        return None
+    return float(match.group(1)) * {"k": 2.0**-20, "m": 2.0**-10, "g": 1.0, "t": 1024.0, "": 2.0**-30}[match.group(2)]
+
+
+def _pbs_gpus(pbs: dict, cluster: str) -> int:
+    return int(pbs.get("ngpus") or pbs.get("gpus") or _PBS_DEFAULTS[cluster]["gpus"])
+
+
+def _check_pbs_memory(conf: dict, pbs: dict, cluster: str, rep: _Report) -> None:
+    """Compare the config-derived memory estimate (``auto_mem``, float32 data) with ``pbs.mem``.
+
+    ``pbs.mem: auto`` reports what ``credit submit`` will request; a numeric (or
+    unset, i.e. the built-in default) request below the training estimate, or an
+    estimate that exceeds one node, is a warning. The GPU count is ``pbs.ngpus``;
+    ``credit submit --gpus`` can change it, and the estimate scales with it.
+    """
+    gpus = _pbs_gpus(pbs, cluster)
+    gpu_type = pbs.get("gpu_type")
+    train = auto_mem(conf, cluster, gpus, gpu_type)
+    if train is None:
+        return
+    preprocess = auto_mem(conf, cluster, gpus, gpu_type, include_validation=False)
+    gpu_note = f"for {gpus} GPU(s) per node (pbs.ngpus; `credit submit --gpus` changes it)"
+    mem = pbs.get("mem")
+    if str(mem).strip().lower() == "auto":
+        rep.info(
+            "pbs.mem",
+            f"auto: `credit submit` will request {train.mem} per node for training {gpu_note} "
+            f"({train.explanation}) and {preprocess.mem} for preprocessing (training DataLoader only).",
+        )
+    elif not train.exceeds_node:  # a capped estimate gets the warning below instead
+        requested = mem if mem is not None else site_default_mem(cluster, gpus, gpu_type)
+        requested_gb = _mem_gb(requested)
+        if requested_gb is not None and requested_gb < train.need_gb:
+            shown = (
+                f"pbs.mem {mem}"
+                if mem is not None
+                else f"pbs.mem is unset, so `credit submit` requests {requested}, which"
+            )
+            rep.warn(
+                "pbs.mem",
+                f"{shown} is below the estimated {train.need_gb:.0f} GB per node for training {gpu_note} "
+                f"({train.explanation}). The job may run out of host memory.",
+                fix=f"mem: auto   # requests {train.mem}",
+            )
+    if train.exceeds_node:
+        rep.warn(
+            "pbs.mem",
+            f"The estimated memory is more than one {cluster} node offers {gpu_note} ({train.explanation}).",
+            fix="Reduce train_batch_size / valid_batch_size, thread_workers / valid_thread_workers or "
+            "prefetch_factor, or use fewer levels"
+            + (", or set pbs.gpu_type to a larger node type." if cluster == "casper" else "."),
+        )
+
+
+def _report_pbs_memory_unknown_cluster(conf: dict, pbs: dict, rep: _Report) -> None:
+    """Report the memory estimate when ``pbs.queue`` does not name a single cluster.
+
+    The node cap and site default depend on the cluster, so show what
+    ``credit submit`` would request on each; the estimate itself does not.
+    """
+    requests = {}
+    for cluster in sorted(_PBS_QUEUES):
+        estimate = auto_mem(conf, cluster, _pbs_gpus(pbs, cluster), pbs.get("gpu_type"))
+        if estimate is None:
+            return
+        requests[cluster] = estimate
+    first = next(iter(requests.values()))
+    per_cluster = ", ".join(f"{e.mem} on {c.capitalize()}" for c, e in requests.items())
+    if str(pbs.get("mem")).strip().lower() == "auto":
+        message = f"auto: the cluster depends on `credit submit --cluster`; training would request {per_cluster}"
+    else:
+        message = (
+            f"pbs.queue does not name one cluster, so pbs.mem was not compared; `mem: auto` would request {per_cluster}"
+        )
+    rep.info("pbs.mem", f"{message} (the config needs an estimated {first.need_gb:.0f} GB per node).")
 
 
 def _check_torchrun_args(conf: dict, rep: _Report) -> None:
@@ -1425,7 +1723,7 @@ def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
             _check_channel_counts,
             _check_model_geometry,
             _check_loss_pipeline,
-            _check_log_variance_weights,
+            _check_transformed_variance_weights,
             _check_trainer,
             _check_channel_schema,
             _check_pbs,
