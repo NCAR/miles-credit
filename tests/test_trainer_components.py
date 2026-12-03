@@ -692,6 +692,51 @@ class TestERA5Gen2MultiStepTraining:
         assert results["train_forecast_len"][-1] == forecast_len
         assert torch.isfinite(torch.tensor(results["train_loss"][0]))
 
+    def test_2step_base_loss_backprops_every_step(self, tmp_path):
+        """With a BaseLoss (which scores y_processed), every step's loss must carry a gradient.
+
+        Regression: the next-step carry used to detach y_processed in place before the step's loss
+        was computed, so step 1 of a 2-step rollout raised "element 0 of tensors does not require
+        grad" at backward().
+        """
+        import torch
+        from credit.losses.base import BaseLoss
+        from credit.trainers.trainer_gen2 import TrainerERA5Gen2 as Trainer
+
+        class _ProcessedMSE(BaseLoss):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.last_var_losses = {}
+                self.requires_grad_seen = []
+
+            def forward(self, full_data_dict):
+                pred = full_data_dict["y_processed"]["era5"]
+                loss = sum(v.float().pow(2).mean() for v in pred.values())
+                self.requires_grad_seen.append(loss.requires_grad)
+                return loss
+
+        B, C, H, W = 1, 4, 4, 4
+        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        model = _ScaleModel().to(device)
+        conf = _era5_gen2_multistep_conf(forecast_len=2, tmp_path=tmp_path)
+        conf["postblocks"] = {"per_step": {"reconstruct": {"type": "reconstruct", "args": {"detach": False}}}}
+        trainer = Trainer(model, rank=0, conf=conf)
+        criterion = _ProcessedMSE()
+        optimizer = torch.optim.SGD(trainer.model.parameters(), lr=1e-4)
+
+        results = trainer.train_one_epoch(
+            epoch=0,
+            trainloader=_FakeLoader(B, C, H, W, n_batches=2),
+            optimizer=optimizer,
+            criterion=criterion,
+            scaler=torch.amp.GradScaler(device.type, enabled=False),
+            scheduler=None,
+            metrics=lambda pred, y: {"acc": 0.0, "mae": 0.0},
+        )
+
+        assert criterion.requires_grad_seen == [True, True]
+        assert torch.isfinite(torch.tensor(results["train_loss"][0]))
+
     def test_2step_x_replaced_with_y_pred(self, tmp_path):
         """At t=2, x must equal y_pred from t=1 (all vars are prognostic)."""
         import torch

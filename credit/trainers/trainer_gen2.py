@@ -432,8 +432,6 @@ class TrainerERA5Gen2(BaseTrainer):
                     )
 
                 full_data_dict = apply_postblocks(self.step_postblocks, full_data_dict)
-                if t < self.forecast_len:
-                    self._gather_for_next_step(full_data_dict)
 
                 if t in self.backprop_on_timestep:
                     if isinstance(criterion, BaseLoss):
@@ -459,6 +457,11 @@ class TrainerERA5Gen2(BaseTrainer):
                             target = torch.repeat_interleave(target, self.ensemble_size, 0)
                         accum_log(logs, {"std": (full_data_dict["y_pred"] - target).detach().std().item()})
                     scaler.scale(loss / grad_accum_every).backward(retain_graph=self.retain_graph)
+                # Carry this step's prediction into the next one only after its loss: the carry detaches
+                # y_processed in place, and BaseLoss scores y_processed, so detaching first would leave the
+                # loss of every step but the last without a gradient.
+                if t < self.forecast_len:
+                    self._gather_for_next_step(full_data_dict)
                 # No barrier here: NCCL collectives (grad sync, halo exchange)
                 # already order ranks; a per-timestep barrier only adds latency.
 
