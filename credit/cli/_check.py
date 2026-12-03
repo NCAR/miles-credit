@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from credit.config_paths import resolve_config_paths
+
 from ._common import _PBS_DEFAULTS, _PBS_QUEUES, _nonblank, auto_mem, site_default_mem, torchrun_args_error
 
 # Field types that reach the model as input but are never predicted — together
@@ -44,6 +46,9 @@ _UNIT_POSTBLOCKS = frozenset({"bridgescaler_transform", "exp_transform", "square
 # Lognormal / first-order physical-variance ratio above which an exp_transformed
 # variable's inverse-variance weight is flagged (3x ~ a log variance of 0.9).
 _LOG_VARIANCE_SPREAD_WARN = 3.0
+
+# Model type that measures its channel counts and grid from the data.
+_SIMPLE_MODEL = "wxformer_simple"
 
 _GEN1_TRAINERS = frozenset({"era5", "era5-gen1", "era5-ensemble", "ensemble-gen1"})
 
@@ -223,7 +228,7 @@ def _n_levels_for_source(src_conf: dict, model_levels) -> int | None:
 
 def _load_config(path: str, rep: _Report) -> dict | None:
     if not os.path.isfile(path):
-        rep.error("config", f"File not found: {path}")
+        rep.error("config", f"File not found: {os.path.abspath(path)}")
         return None
     try:
         # FullLoader (not safe_load) matches what train_gen2.py uses, so merge
@@ -654,9 +659,31 @@ def _check_model(conf: dict, rep: _Report, deep: bool) -> None:
                 )
     if deep:
         try:
-            cls(**mconf)
+            model = cls(**mconf)
+            if getattr(model, "needs_materialize", False):
+                _materialize_for_check(conf, model)
         except Exception as exc:  # noqa: BLE001
             rep.error("model", f"'{mtype}' failed to construct: {type(exc).__name__}: {exc}")
+
+
+def _materialize_for_check(conf: dict, model) -> None:
+    """Build and run a data-sized model on zeros shaped like the configured data.
+
+    The real grid is unknown without reading data, so use the configured
+    ``image_height``/``image_width`` if present, else one padding multiple.
+    """
+    import torch
+
+    shapes = _simple_model_shapes(conf)
+    if shapes is None:
+        return
+    n_in, frames, n_out = shapes
+    mconf = conf.get("model") or {}
+    height = mconf.get("image_height") or model.divisor
+    width = mconf.get("image_width") or model.divisor
+    with torch.no_grad():
+        model.materialize(torch.zeros(1, n_in, frames, height, width), torch.zeros(1, n_out, 1, height, width))
+        model(torch.zeros(1, n_in, frames, height, width))
 
 
 def _check_model_geometry(conf: dict, rep: _Report) -> None:
@@ -668,6 +695,9 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
     opaque reshape error, so it is worth catching here.
     """
     mconf = conf.get("model") or {}
+    if mconf.get("type") == _SIMPLE_MODEL:
+        _check_simple_model_geometry(conf, rep)
+        return
     height, width = mconf.get("image_height"), mconf.get("image_width")
     strides = mconf.get("cross_embed_strides")
     if not strides:
@@ -769,6 +799,82 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
         "floor((n + 2*((k-s)//2) - k)/s) + 1, not an exact halving.)",
         fix=fix,
     )
+
+
+def _simple_model_shapes(conf: dict) -> tuple[int, int, int] | None:
+    """``(input channels per frame, frames, output channels)`` derived from ``data``.
+
+    Mirrors what ``wxformer_simple`` measures from the first preprocessed batch.
+    """
+    from credit.datasets.gen_2.channel_utils import ChannelSchema
+
+    try:
+        schema = ChannelSchema.from_config(conf)
+    except (KeyError, ValueError):
+        return None  # _check_channel_schema reports why
+    frames = max((e["n_time"] for e in schema.input_layout), default=1)
+    n_in = sum(e["n_levels"] for e in schema.input_layout)
+    n_out = sum(e["n_levels"] for e in schema.target_layout)
+    return n_in, frames, n_out
+
+
+def _check_simple_model_geometry(conf: dict, rep: _Report) -> None:
+    """wxformer_simple: validate the architecture and report what it will measure.
+
+    The grid size is unknown until the first batch, so the useful static facts are
+    whether the architecture constructs at all, which multiple the padded grid must
+    reach, and — when the grid size is known from leftover keys — the padding it
+    will pick.
+    """
+    from credit.models.wxformer.wxformer_simple import DATA_DERIVED_KEYS, WXFormerSimple, resolve_padding
+
+    mconf = {k: v for k, v in (conf.get("model") or {}).items() if k not in ("type", "post_conf")}
+    sources = _get(conf, "data", "source", default={}) or {}
+    levels_used = any(not (src or {}).get("levels") for src in sources.values())
+    legacy = sorted(k for k in mconf if k in DATA_DERIVED_KEYS and not (k == "levels" and levels_used))
+    if legacy:
+        rep.warn(
+            "model",
+            f"wxformer_simple measures {', '.join(legacy)} from the data; these keys are ignored "
+            "(apart from being checked against the data when the model is built).",
+            fix="Delete them from the model block.",
+        )
+    try:
+        model = WXFormerSimple(**{k: v for k, v in mconf.items() if k not in DATA_DERIVED_KEYS})
+    except (TypeError, ValueError) as exc:
+        rep.error("model", str(exc))
+        return
+
+    stages = model.stages
+    rep.info(
+        "model",
+        "wxformer_simple encoder stages: dim "
+        + "/".join(str(s["dim"]) for s in stages)
+        + f", depth {stages[0]['depth']} each, global windows "
+        + "/".join(str(s["global_window_size"]) for s in stages)
+        + f", local window {stages[0]['local_window_size']}, stage-0 kernels {stages[0]['cross_embed_kernel_sizes']} "
+        + f"(later stages {stages[1]['cross_embed_kernel_sizes']}), stride {stages[0]['stride']}.",
+    )
+    shapes = _simple_model_shapes(conf)
+    if shapes:
+        n_in, frames, n_out = shapes
+        rep.info(
+            "model",
+            f"wxformer_simple will measure {n_in} input channel(s) x {frames} frame(s) -> {n_out} output "
+            f"channel(s), and pad the grid to a multiple of {model.divisor}.",
+        )
+    height, width = mconf.get("image_height"), mconf.get("image_width")
+    if isinstance(height, int) and isinstance(width, int):
+        try:
+            pad_lat, pad_lon = resolve_padding(height, width, model.divisor, model.arch["padding"])
+        except ValueError as exc:
+            rep.error("model.padding", str(exc))
+        else:
+            rep.info(
+                "model.padding",
+                f"A {height}x{width} grid will be padded by lat {pad_lat} / lon {pad_lon} to "
+                f"{height + sum(pad_lat)}x{width + sum(pad_lon)}.",
+            )
 
 
 def _first_indivisible_stage(height, width, strides, kernels, global_ws, local_ws):
@@ -1594,10 +1700,19 @@ def _check_torchrun_args(conf: dict, rep: _Report) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
+def _run_checks(conf: dict, rep: _Report, deep: bool = False, config_path: str | None = None) -> None:
+    """Run every check on *conf*. Given *config_path*, relative paths in *conf* are first resolved in place
+    (and warned about), so the existence checks look where the job will."""
     _check_top_level(conf, rep)
     if _detect_generation(conf, rep) == "gen1":
         return
+    if config_path is not None:
+        for where, original, resolved in resolve_config_paths(conf, config_path):
+            rep.warn(
+                where,
+                f"Relative path '{original}' resolves against the config's directory: {resolved}",
+                fix="Use an absolute or $VAR-based path to make it explicit.",
+            )
 
     # Custom classes registered by the config must be importable before any
     # registry lookup, or a valid custom type looks like a typo.
@@ -1649,7 +1764,7 @@ def _check(args: argparse.Namespace) -> None:
     rep = _Report(args.config)
     conf = _load_config(args.config, rep)
     if conf is not None:
-        _run_checks(conf, rep, deep=getattr(args, "deep", False))
+        _run_checks(conf, rep, deep=getattr(args, "deep", False), config_path=args.config)
     if getattr(args, "json", False):
         print(json.dumps(rep.to_dict(), indent=2))
     else:

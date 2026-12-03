@@ -760,6 +760,26 @@ class TestBuildPreblocks:
         assert isinstance(preblocks["to_device"], ToDevice)
         assert preblocks["to_device"].device == torch.device("cpu")
 
+    def test_to_device_auto_falls_back_to_cpu_without_gpu(self, monkeypatch):
+        """device: auto lets one config run preprocess on CPU-only nodes."""
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+        assert ToDevice("auto").device == torch.device("cpu")
+        assert ToDevice().device == torch.device("cpu")
+
+    def test_to_device_auto_prefers_cuda(self, monkeypatch):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        assert ToDevice("AUTO").device == torch.device("cuda")
+
+    def test_to_device_explicit_cuda_without_gpu_explains_itself(self, monkeypatch):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        with pytest.raises(ValueError, match="device: auto"):
+            ToDevice("cuda")
+
+    def test_to_device_rejects_garbage(self):
+        with pytest.raises(ValueError, match="invalid device"):
+            ToDevice("gpu-please")
+
     def test_valid_two_section_ic_only_builds(self):
         """ic_only section builds an nn.ModuleDict with the named block."""
 

@@ -14,6 +14,7 @@ import yaml
 from bridgescaler import save_scaler_dict
 from torch.distributed import barrier, gather_object
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.channel_utils import DEFAULT_SCHEMA_FILENAME, ChannelSchema
 from credit.distributed import DISTRIBUTED_MODES, select_device, get_rank_info, setup
 from credit.preblock import BridgeScalerTransform, apply_preblocks_before_scaler, build_preblocks
@@ -230,12 +231,15 @@ Examples:
         help="Emit INFO logs from all workers, not just rank 0. Useful for debugging per-worker data issues.",
     )
     args = parser.parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
     try:
         with open(args.model_config) as config_file:
             conf = yaml.safe_load(config_file)
     except (OSError, yaml.YAMLError) as exc:
         print(f"ERROR: failed to load config file '{args.model_config}': {exc}", file=sys.stderr)
         sys.exit(1)
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, args.model_config)
     local_rank, world_rank, world_size = get_rank_info(effective_mode(conf))
     rank = world_rank
     root = logging.getLogger()
