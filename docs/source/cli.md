@@ -125,6 +125,31 @@ Your config is also saved as `{save_loc}/model.yml` (with its change history tra
 **When to use it:** once, after `credit begin` and before `credit train`.  If
 you change your variable list or level selection, re-run it.
 
+### Reusing existing mean/std files (`--from-stats`)
+
+```bash
+credit preprocess -c my_run.yml --from-stats mean.nc std.nc
+```
+
+Builds each `bridgescaler_transform` preblock's scaler JSON from mean/std NetCDF
+files instead of fitting it on your data, for example the gen1-style statistics a
+released model was trained with.  No data is read, so it runs in seconds on one
+process, and the result transforms exactly like `(x - mean) / std`.  Each block's
+`variables`, `data_types` and `spatial_variables` pick what goes in its file, as
+they would for a fit.  Variables are matched by short name (`T` for
+`CESM/prognostic/3d/T`), and the files must hold:
+
+- **3-D variables:** one value per level.  If the files have more levels than
+  the config, the source's `levels` are selected from the files' `level_coord`.
+- **2-D variables:** a single value.
+- **Variables in `spatial_variables`:** one value per gridpoint (per-gridpoint
+  scaling, as CAMulator uses for `PS`).
+
+Every selected variable must be in both files; narrow a block's `variables` to
+leave the others out.  Only `scaler_type: standard` blocks are supported, and a
+block may not follow a `log_transform` / `sqrt_transform`, since the files
+describe the untransformed values.
+
 ---
 
 ## `credit train` — train a model
