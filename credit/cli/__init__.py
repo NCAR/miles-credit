@@ -77,6 +77,7 @@ from ._submit import (
     _submit,
     _train,
 )
+from ._viewer import _viewer
 
 __all__ = [
     "_PBS_DEFAULTS",
@@ -139,6 +140,7 @@ __all__ = [
     "_setup_logging",
     "_submit",
     "_train",
+    "_viewer",
     "_write_reload_config",
     "main",
 ]
