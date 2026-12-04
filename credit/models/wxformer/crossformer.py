@@ -1,3 +1,4 @@
+import math
 import torch
 import logging
 import re
@@ -731,7 +732,12 @@ class CrossFormer(BaseModel):
                 don't break. The decoder is always the PixelShuffle (ICNR-initialized,
                 zero-init bias) path; the checkerboard-prone ConvTranspose2d alternative
                 this used to select has been removed.
-            padding_conf (dict): padding configuration
+            padding_conf (dict): padding configuration: ``activate``, ``mode`` ('earth' or 'mirror'),
+                ``pad_lat``, ``pad_lon``; optional ``refresh_lon_halo`` (bool, 'earth' only: rebuild the longitude
+                halo before every conv and attention block, see ``lon_halo.py``), ``pole_flip_vars`` (variable
+                keys of vector components to negate in the pole padding) and ``pole_flip_offsets`` (``auto``: 2 mu /
+                sigma from the input scaler); ``load_model`` resolves them to ``pole_flip_channels`` /
+                ``pole_flip_offsets`` (see ``credit.boundary_padding.resolve_pole_flip`` and ``TensorPadding``)
             post_conf (dict): configuration for postblock processing
             **kwargs:
         """
@@ -831,7 +837,8 @@ class CrossFormer(BaseModel):
             self.layers.append(nn.ModuleList([cross_embed_layer, transformer_layer]))
 
         if self.use_padding:
-            self.padding_opt = TensorPadding(**padding_conf)
+            # refresh_lon_halo is consumed below (per-layer hooks), not by TensorPadding, which warns about it
+            self.padding_opt = TensorPadding(**{k: v for k, v in padding_conf.items() if k != "refresh_lon_halo"})
 
         # define embedding layer using adjusted sizes
         # if the original sizes were good, adjusted sizes should == original sizes
@@ -903,6 +910,30 @@ class CrossFormer(BaseModel):
 
             logger.info("using postblock")
             self.postblock = PostBlock(post_conf)
+
+        # Per-layer longitude halo refresh (padding_conf.refresh_lon_halo; credit/models/wxformer/lon_halo.py):
+        # rebuild the longitude halo from the real columns before every conv and attention block, instead of the
+        # convs zero-padding the outer edge of the padded grid. Hooks only; state_dict keys are unchanged.
+        if self.use_padding and padding_conf.get("refresh_lon_halo", False):
+            from credit.models.wxformer.lon_halo import install_lon_halo_refresh, lon_halo_reduction
+
+            pad_lon = list(padding_conf.get("pad_lon", (0, 0)))
+            if padding_conf.get("mode", "earth") != "earth" or pad_lon[0] != pad_lon[1]:
+                raise ValueError("refresh_lon_halo needs mode 'earth' and a symmetric pad_lon")
+            reduction = lon_halo_reduction(cross_embed_strides, patch_height, patch_width)
+            if pad_lon[0] % reduction or image_width % reduction:
+                raise ValueError(
+                    f"refresh_lon_halo needs pad_lon ({pad_lon[0]}) and image_width ({image_width}) to divide by "
+                    f"{reduction}, the total longitude downsampling (cross_embed_strides {list(cross_embed_strides)}"
+                    f"{f' x patch_width {patch_width}' if reduction != math.prod(cross_embed_strides) else ''})"
+                )
+            install_lon_halo_refresh(
+                self,
+                pad_lon[0],
+                image_width + 2 * pad_lon[0],
+                roots=[self.layers, self.up_block1, self.up_block2, self.up_block3, self.up_block4],
+            )
+            logger.info("longitude halo refresh on: %s", self._lon_halo_counts)
 
     def forward(self, x):
         x_copy = None
