@@ -11,6 +11,7 @@ from ._common import _setup_logging
 from ._convert import _convert, _init
 from ._plot import _metrics, _plot
 from ._submit import _preprocess, _realtime, _rollout, _rollout_ensemble, _submit, _train
+from ._viewer import _viewer
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -338,6 +339,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-dir", default=None, metavar="DIR", dest="output_dir", help="Where to save plots")
     p.add_argument("--denorm", action="store_true", help="Inverse-normalise output to physical units")
 
+    # ---- viewer ----
+    p = sub.add_parser(
+        "viewer",
+        help="Browse forecast output on a local autumnplot-gl web map",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=textwrap.dedent("""\
+            Start a local web server that serves forecast output (gen2 `credit rollout`
+            netCDF/zarr, or realtime pred_*.nc) to an interactive WebGL map.
+
+            PATH is the output directory: either a parent holding one sub-directory per
+            run (YYYYMMDD_HHMMZ or YYYY-MM-DDTHHZ) or a single run directory.
+
+            Examples:
+              credit viewer /path/to/save_dir
+              credit viewer /path/to/save_dir --port 8123
+        """),
+    )
+    p.add_argument("path", metavar="PATH", help="Forecast output directory")
+    p.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1, local only)")
+    p.add_argument("--port", type=int, default=8000, help="Port (default: 8000)")
+
     # ---- ask ----
     p = sub.add_parser(
         "ask",
@@ -464,6 +486,7 @@ def main() -> None:
         "submit": _submit,
         "convert": _convert,
         "plot": _plot,
+        "viewer": _viewer,
         "ask": _ask,
         "metrics": _metrics,
     }

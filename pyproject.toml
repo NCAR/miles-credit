@@ -69,6 +69,7 @@ ptype = ["metpy",
          "miles-guess",
          "keras"]
 
+serve  = ["fastapi", "uvicorn"]
 ask    = ["anthropic>=0.40", "groq>=0.9", "openai>=1.0", "google-generativeai>=0.8"]
 agent  = ["anthropic>=0.40"]
 
@@ -76,10 +77,11 @@ agent  = ["anthropic>=0.40"]
 
 packages = ["credit.applications", "credit", "credit.cli", "credit.models", "credit.models.wxformer", "credit.metadata",
     "credit.datasets", "credit.datasets.gen_1", "credit.datasets.gen_2", "credit.trainers", "credit.losses", "credit.transforms", "credit.postblock", "credit.preblock",
-    "credit.ocean", "credit.parallel", "credit.domain_parallel", "credit.ensemble", "credit.verification"]
+    "credit.ocean", "credit.parallel", "credit.domain_parallel", "credit.ensemble", "credit.verification", "credit.viewer"]
 
 [tool.setuptools.package-data]
 "credit.metadata" = ["*.yaml", "*.yml", "*.nc", "*.csv"]
+"credit.viewer" = ["static/*.html", "static/vendor/autumnplot-gl/*"]
 
 [tool.setuptools_scm]
 version_file = "credit/_version.py"
