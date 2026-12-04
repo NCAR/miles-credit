@@ -141,10 +141,11 @@ preblocks:
   per_step:
     # Move every tensor to the GPU first, so log_transform / scaler / concat
     # operate on device-resident data instead of copying on every block.
+    # auto = CUDA if usable, else MPS, else CPU (e.g. preprocessing on a CPU node).
     to_device:
       type: to_device
       args:
-        device: cuda
+        device: auto
     log_trans:
       type: "log_transform"
       args:

@@ -204,6 +204,14 @@ generated `torchrun` line; `credit rollout-ensemble` accepts the same flag.
 preprocess jobs from the config, never below the site default and capped at one node.
 See [Memory requests](Training.md#memory-requests-mem-auto).
 
+**Relative paths** in `save_loc`, `scaler_path`, and `inference.save_forecast` /
+`predict.save_forecast` resolve against the directory containing the config file, not
+the current directory.  This applies to `credit submit` and to `credit train` /
+`preprocess` / `rollout` / `realtime`; `credit check` warns about each one.  The job
+runs from a copy of the config with these paths made absolute, written to
+`<save_loc>/job_configs/` when you submit, so later edits to your config do not affect
+queued jobs.
+
 `credit submit` charges the first account it finds, in this order:
 
 1. `--account <PROJECT>` on the command line

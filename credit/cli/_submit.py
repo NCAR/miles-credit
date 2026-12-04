@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import datetime
 import math
 import os
 import re
@@ -11,6 +12,7 @@ import textwrap
 
 import yaml
 
+from credit.config_paths import resolve_path
 from credit.pbs import DERECHO_MPICH_GTL_FIX, PBSDSH_DERECHO_MODULES, _pbsdsh_launch_block
 
 from ._common import (
@@ -25,7 +27,7 @@ from ._common import (
     queue_cluster_error,
     torchrun_args_error,
 )
-from ._convert import _write_reload_config
+from ._convert import _write_job_config, _write_reload_config
 
 logger = __import__("logging").getLogger(__name__)
 
@@ -819,6 +821,15 @@ def _build_pbs_script(
         return header + _derecho_launch(args, repo, "train_gen2.py")
 
 
+def _snapshot_config(config: str, mode: str) -> str:
+    """Write the config a job will run from to ``<save_loc>/job_configs/`` and return its absolute path.
+
+    The job reads this copy, with relative paths made absolute, so it runs exactly what was submitted.
+    """
+    ts = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+    return _write_job_config(config, os.path.join("job_configs", f"config_{mode}_{ts}.yml"))
+
+
 def _qsub(script: str, save_loc: str | None = None) -> str:
     """Write *script* to save_loc/pbs_scripts/, call qsub, and return the job ID string."""
     import datetime
@@ -1123,8 +1134,8 @@ def _do_submit_preprocess(args: argparse.Namespace) -> None:
 
     with open(args.config) as f:
         conf = yaml.safe_load(f)
-    save_loc = os.path.expandvars(conf.get("save_loc", "."))
-    config_abs = os.path.abspath(args.config)
+    save_loc = resolve_path(conf.get("save_loc", "."), args.config)
+    config_abs = _snapshot_config(args.config, "preprocess")
 
     sep = "=" * 52
     logger.info(
@@ -1178,8 +1189,8 @@ def _do_submit_realtime(args: argparse.Namespace) -> None:
 
     with open(args.config) as f:
         conf = yaml.safe_load(f)
-    save_loc = os.path.expandvars(conf.get("save_loc", "."))
-    config_abs = os.path.abspath(args.config)
+    save_loc = resolve_path(conf.get("save_loc", "."), args.config)
+    config_abs = _snapshot_config(args.config, "realtime")
 
     init_time = args.init_time
     steps = getattr(args, "steps", 40)
@@ -1225,6 +1236,7 @@ def _do_submit_realtime(args: argparse.Namespace) -> None:
 
 def _submit(args: argparse.Namespace) -> None:
     """Generate and optionally submit PBS batch scripts, with optional chaining."""
+    args.config = os.path.abspath(args.config)  # so errors report a full path
     mode = getattr(args, "submit_mode", "train")
     if mode == "preprocess":
         _do_submit_preprocess(args)
@@ -1244,15 +1256,16 @@ def _submit(args: argparse.Namespace) -> None:
     submit = ctx["submit"]
     with open(args.config) as f:
         _full_conf = yaml.safe_load(f)
-    save_loc = os.path.expandvars(_full_conf.get("save_loc", "."))
+    save_loc = resolve_path(_full_conf.get("save_loc", "."), args.config)
     n_jobs = _compute_chain(args)
 
     _print_job_plan(args, n_jobs)
 
-    first_config = os.path.abspath(args.config)
     if args.reload:
-        first_config = _write_reload_config(first_config)
+        first_config = _write_reload_config(args.config)
         logger.info("Reload config written: %s", first_config)
+    else:
+        first_config = _snapshot_config(args.config, "train")
 
     reload_config = _write_reload_config(os.path.abspath(args.config)) if n_jobs > 1 else None
 
@@ -1475,8 +1488,8 @@ def _do_submit_rollout(args: argparse.Namespace) -> None:
 
     _print_ensemble_rollout_plan(args, n_jobs, n_forecasts, ensemble_size)
 
-    config_abs = os.path.abspath(args.config)
-    rollout_save_loc = os.path.expandvars(conf.get("save_loc", "."))
+    config_abs = _snapshot_config(args.config, "rollout")
+    rollout_save_loc = resolve_path(conf.get("save_loc", "."), args.config)
 
     if args.dry_run:
         for i in range(1, n_jobs + 1):
@@ -1493,9 +1506,8 @@ def _do_submit_rollout(args: argparse.Namespace) -> None:
         job_ids.append(job_id)
         logger.info("[%2d/%d] %s", i, n_jobs, job_id)
 
-    save_forecast = conf.get("inference", {}).get("save_forecast") or conf.get("predict", {}).get(
-        "save_forecast", "<save_forecast in config>"
-    )
+    save_forecast = conf.get("inference", {}).get("save_forecast") or conf.get("predict", {}).get("save_forecast")
+    save_forecast = resolve_path(save_forecast, args.config) if save_forecast else "<save_forecast in config>"
     monitor = "squeue -u $USER" if ctx["name"] == "SLURM" else "qstat -u $USER"
     logger.info(
         "\nSubmitted %d parallel rollout jobs.\nOutput will be written to: %s\nMonitor with:\n  %s",
