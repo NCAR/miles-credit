@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CREDIT forecast viewer</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+  :root { --bg:#fff; --fg:#1b1f24; --panel:#ffffffee; --line:#d0d7de; --accent:#1f6feb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1117; --fg:#e6edf3; --panel:#161b22ee; --line:#30363d; --accent:#58a6ff; }
+  }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #map { position:absolute; inset:0; }
+  #panel { position:absolute; top:12px; left:12px; width:280px; max-width:calc(100vw - 24px); box-sizing:border-box;
+    padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; z-index:2; }
+  #panel h1 { font-size:15px; margin:0 0 8px; }
+  label { display:block; margin:8px 0 2px; font-size:12px; opacity:.75; }
+  select, input[type=range], button { width:100%; box-sizing:border-box; color:var(--fg); background:var(--bg);
+    border:1px solid var(--line); border-radius:6px; padding:5px 6px; font:inherit; }
+  .row { display:flex; gap:6px; align-items:center; }
+  .row button { width:auto; padding:5px 10px; cursor:pointer; }
+  .check { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:13px; }
+  #status { margin-top:8px; font-size:12px; min-height:1.4em; }
+  #status.err { color:#d1242f; }
+  #legend { position:absolute; left:12px; bottom:28px; z-index:2; padding:8px 10px; background:var(--panel);
+    border:1px solid var(--line); border-radius:8px; max-width:calc(100vw - 24px); }
+  #legend .bar { display:flex; height:12px; }
+  #legend .bar span { flex:1; }
+  #legend .ticks { display:flex; justify-content:space-between; font-size:11px; margin-top:2px; gap:12px; }
+  #legend .title { font-size:12px; margin-bottom:4px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <h1>CREDIT forecast viewer</h1>
+  <label for="run">Run</label><select id="run"></select>
+  <label for="var">Variable</label><select id="var"></select>
+  <label for="level" id="levelLabel">Level</label><select id="level"></select>
+  <label for="fhr" id="fhrLabel">Forecast hour</label>
+  <div class="row"><button id="play" title="Play / pause">&#9654;</button><input id="fhr" type="range" min="0" max="0" step="1" value="0"></div>
+  <div class="check"><input id="convert" type="checkbox" checked><label for="convert" style="margin:0;opacity:1">Convert units (&deg;C, hPa, dam)</label></div>
+  <div class="check"><input id="opacity" type="range" min="10" max="100" value="80" style="flex:1"><span>opacity</span></div>
+  <div id="status"></div>
+</div>
+<div id="legend" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<!-- autumnplot-gl 4.1.1 (MIT), vendored; it loads its worker/wasm siblings relative to this script tag -->
+<script src="vendor/autumnplot-gl/autumnplot-gl.js"></script>
+<script>
+"use strict";
+// Basemap style. Swap this constant for any MapLibre style URL (needs internet in the *browser*, not on the server).
+const BASEMAP = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+// Sequential palette (light -> dark), 12 classes.
+const PALETTE = ["#f7fbff","#deebf7","#c6dbef","#9ecae1","#6baed6","#4292c6","#2171b5","#08519c",
+                 "#6a51a3","#9e3d8f","#c2185b","#7f0000"];
+
+const $ = id => document.getElementById(id);
+const el = { run:$("run"), var:$("var"), level:$("level"), levelLabel:$("levelLabel"), fhr:$("fhr"),
+             fhrLabel:$("fhrLabel"), play:$("play"), convert:$("convert"), opacity:$("opacity"),
+             status:$("status"), legend:$("legend") };
+
+const state = { meta:null, hours:[], layerId:null, req:0, timer:null };
+
+const map = new maplibregl.Map({ container:"map", style:BASEMAP, center:[-98, 38], zoom:2.5, hash:true });
+map.addControl(new maplibregl.NavigationControl({ showCompass:false }), "top-right");
+const mapReady = new Promise(res => map.on("load", res));
+
+function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    let detail = r.statusText;
+    try { detail = (await r.json()).detail || detail; } catch (_) {}
+    throw new Error(detail);
+  }
+  return r.json();
+}
+
+function fill(select, items, labelOf) {
+  select.replaceChildren();
+  for (const it of items) {
+    const o = document.createElement("option");
+    o.value = String(it.value ?? it);
+    o.textContent = labelOf ? labelOf(it) : String(it);
+    select.appendChild(o);
+  }
+}
+
+async function loadRuns() {
+  const { runs } = await getJSON("api/runs");
+  if (!runs.length) { setStatus("No forecast runs found in the served directory.", true); return; }
+  fill(el.run, runs);
+  await loadMeta();
+}
+
+async function loadMeta() {
+  const meta = await getJSON("api/meta?run=" + encodeURIComponent(el.run.value));
+  state.meta = meta;
+  state.hours = meta.forecast_hours;
+  const prev = el.var.value;
+  fill(el.var, meta.variables.map(v => ({ value:v.name, v })), it => it.v.long_name ? `${it.v.name} — ${it.v.long_name}` : it.v.name);
+  if (meta.variables.some(v => v.name === prev)) el.var.value = prev;
+  el.fhr.max = Math.max(0, state.hours.length - 1);
+  el.fhr.value = 0;
+  onVarChange(false);
+  await render();
+}
+
+function currentVar() { return state.meta.variables.find(v => v.name === el.var.value); }
+
+function onVarChange(doRender = true) {
+  const v = currentVar();
+  const has = v && v.levels && v.levels.length;
+  el.level.hidden = el.levelLabel.hidden = !has;
+  if (has) fill(el.level, v.levels);
+  if (doRender) render();
+}
+
+function decode(b64) {
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const u8 = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Float32Array(buf);   // payload is little-endian float32; all browsers run little-endian
+}
+
+function niceRange(min, max) {
+  if (!(isFinite(min) && isFinite(max))) return [0, 1];
+  if (min === max) return [min - 0.5, max + 0.5];
+  return [min, max];
+}
+
+function legend(cmap, levels, units, title) {
+  el.legend.hidden = false;
+  el.legend.replaceChildren();
+  const t = document.createElement("div"); t.className = "title"; t.textContent = title + (units ? ` (${units})` : "");
+  const bar = document.createElement("div"); bar.className = "bar";
+  for (const c of cmap) { const s = document.createElement("span"); s.style.background = c; bar.appendChild(s); }
+  const ticks = document.createElement("div"); ticks.className = "ticks";
+  for (const i of [0, Math.floor(levels.length / 2), levels.length - 1]) {
+    const s = document.createElement("span"); s.textContent = levels[i].toPrecision(4); ticks.appendChild(s);
+  }
+  el.legend.append(t, bar, ticks);
+}
+
+async function render() {
+  if (!state.meta || !state.hours.length) return;
+  const myReq = ++state.req;
+  const v = currentVar();
+  const fhr = state.hours[Number(el.fhr.value)];
+  el.fhrLabel.textContent = `Forecast hour: +${fhr} h`;
+  const q = new URLSearchParams({ run:el.run.value, fhr:String(fhr), var:v.name, convert:String(el.convert.checked) });
+  if (v.levels && v.levels.length) q.set("level", el.level.value);
+  setStatus("Loading…");
+  let f;
+  try { f = await getJSON("api/field?" + q); } catch (e) { setStatus(String(e.message || e), true); return; }
+  if (myReq !== state.req) return;               // a newer request superseded this one
+  await mapReady;
+
+  const [nj, ni] = f.shape;                      // rows = latitude (south->north), cols = longitude
+  const b = f.bounds;
+  const grid = new apgl.PlateCarreeGrid(ni, nj, b.lon_min, b.lat_min, b.lon_max, b.lat_max);
+  const field = new apgl.RawScalarField(grid, decode(f.data));
+
+  const [lo, hi] = niceRange(f.min, f.max);
+  const levels = PALETTE.map((_, i) => lo + (hi - lo) * i / PALETTE.length).concat([hi]);
+  const cmap = new apgl.ColorMap(levels, PALETTE);
+  const layer = new apgl.PlotLayer("credit-field", new apgl.ContourFill(field, { cmap, opacity: Number(el.opacity.value) / 100 }));
+
+  if (map.getLayer("credit-field")) map.removeLayer("credit-field");
+  map.addLayer(layer);
+  legend(PALETTE, levels, f.units, v.name);
+  setStatus(`${v.name}${v.levels && v.levels.length ? " @ level " + el.level.value : ""}, ${f.shape[1]}×${f.shape[0]}`);
+}
+
+el.run.addEventListener("change", () => loadMeta().catch(e => setStatus(e.message, true)));
+el.var.addEventListener("change", () => onVarChange());
+el.level.addEventListener("change", render);
+el.convert.addEventListener("change", render);
+el.opacity.addEventListener("change", render);
+el.fhr.addEventListener("input", render);
+el.play.addEventListener("click", () => {
+  if (state.timer) { clearInterval(state.timer); state.timer = null; el.play.textContent = "▶"; return; }
+  el.play.textContent = "❚❚";
+  state.timer = setInterval(() => {
+    el.fhr.value = (Number(el.fhr.value) + 1) % state.hours.length;
+    render();
+  }, 800);
+});
+
+loadRuns().catch(e => setStatus(String(e.message || e), true));
+</script>
+</body>
+</html>
