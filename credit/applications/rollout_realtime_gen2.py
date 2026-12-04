@@ -29,6 +29,7 @@ import warnings
 import traceback
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
+from multiprocessing import resource_tracker
 from multiprocessing.shared_memory import SharedMemory
 
 import pandas as pd
@@ -359,6 +360,11 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
             shm = SharedMemory(create=True, size=y_phys.nbytes)
             shm_arr = np.ndarray(y_phys.shape, dtype=y_phys.dtype, buffer=shm.buf)
             shm_arr[:] = y_phys
+            # The save worker unlinks the block, so stop this process's resource tracker
+            # from tracking it too (otherwise it "cleans up" already-removed blocks at exit).
+            del shm_arr  # release the view on shm.buf so the handle can be closed
+            resource_tracker.unregister(shm._name, "shared_memory")
+            shm.close()  # closes only this process's mapping; the block lives until unlinked
             result = pool.apply_async(
                 _save_worker,
                 (shm.name, y_phys.shape, y_phys.dtype, init_str, step, fhr_per_step, lat, lon, meta_data, conf),
