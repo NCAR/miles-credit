@@ -149,8 +149,8 @@ def test_wxformer_refresh_keeps_state_dict_and_shapes():
 def test_wxformer_refresh_config_validation():
     with pytest.raises(ValueError, match="symmetric pad_lon"):
         _small_wxformer(refresh_lon_halo=True, pad_lon=[16, 32])
-    with pytest.raises(ValueError, match="divide by 2"):
-        _small_wxformer(refresh_lon_halo=True, pad_lon=[8, 8])  # 8 does not divide by 2**4
+    with pytest.raises(ValueError, match="divide by 16"):
+        _small_wxformer(refresh_lon_halo=True, pad_lon=[8, 8])  # 8 does not divide by 2*2*2*2
 
 
 def test_domain_parallel_refuses_refreshed_model():
@@ -233,3 +233,112 @@ def test_pole_flip_vars_validation(tmp_path):
         resolve_pole_flip(_flip_conf(tmp_path, pole_flip_vars=[U]))
     conf = _flip_conf(tmp_path)
     assert resolve_pole_flip(conf) is conf and "pole_flip_channels" not in conf["model"]["padding_conf"]
+
+
+# ---------------------------------------------------------------------------- review follow-ups (PR #581)
+
+
+def test_refresh_lon_halo_warns_outside_wxformer():
+    with pytest.warns(UserWarning, match="refresh_lon_halo is only implemented by WXFormer"):
+        TensorPadding(mode="earth", pad_lat=[2, 2], pad_lon=[4, 4], refresh_lon_halo=True)
+
+
+def test_wxformer_does_not_warn_about_its_own_refresh(recwarn):
+    _small_wxformer(refresh_lon_halo=True)
+    assert not [w for w in recwarn if "refresh_lon_halo" in str(w.message)]
+
+
+def test_lon_halo_reduction_uses_the_real_strides_and_patch():
+    from credit.models.wxformer.lon_halo import lon_halo_reduction
+
+    assert lon_halo_reduction((2, 2, 2, 2)) == 16
+    assert lon_halo_reduction((4, 2, 2, 2)) == 32
+    assert lon_halo_reduction((2, 2, 2, 2), patch_height=2, patch_width=2) == 32
+    assert lon_halo_reduction((2, 2, 2, 2), patch_height=1, patch_width=2) == 16  # no cube embedding
+
+
+def test_wxformer_refresh_divisibility_follows_the_strides():
+    # pad_lon 16 divides by 2**4 but not by 4*2*2*2 = 32: rejected at construction, not at forward time
+    padding_conf = {"activate": True, "mode": "earth", "pad_lat": [6, 6], "pad_lon": [16, 16]}
+    with pytest.raises(ValueError, match="divide by 32"):
+        CrossFormer(
+            image_height=52,
+            image_width=128,
+            frames=1,
+            channels=2,
+            surface_channels=1,
+            input_only_channels=1,
+            output_only_channels=0,
+            levels=2,
+            dim=(32, 64, 128, 256),
+            depth=(1, 1, 1, 1),
+            global_window_size=(2, 1, 1, 1),
+            local_window_size=2,
+            cross_embed_kernel_sizes=((4, 8), (2, 4), (2, 4), (2, 4)),
+            cross_embed_strides=(4, 2, 2, 2),
+            padding_conf={**padding_conf, "refresh_lon_halo": True},
+        )
+
+
+def test_refresh_skips_dilated_convs():
+    holder = nn.Module()
+    holder.c3 = nn.Conv2d(2, 2, 3, padding=1)
+    holder.dil = nn.Conv2d(2, 2, 3, padding=1, dilation=(1, 1))
+    holder.dil2 = nn.Conv2d(2, 2, 3, padding=2, dilation=2)
+    holder.dil3 = nn.Conv2d(2, 2, 3, padding=1, dilation=(2, 1))
+    install_lon_halo_refresh(holder, 10, 100)
+    assert holder._lon_halo_counts["conv3x3"] == 2  # c3 and dil (dilation 1); the dilated ones are left alone
+    assert holder.dil3.padding == (1, 1)
+
+
+def test_pole_flip_tensors_are_cached():
+    tp = TensorPadding(mode="earth", pad_lat=[2, 2], pad_lon=[0, 0], pole_flip_channels=[1], pole_flip_offsets=[0.5])
+    x = torch.randn(1, 3, 1, 9, 12)
+    y1 = tp.pad(x)
+    assert len(tp._pole_flip_cache) == 1
+    y2 = tp.pad(x)
+    assert len(tp._pole_flip_cache) == 1
+    torch.testing.assert_close(y1, y2)
+    tp.pad(x.double())
+    assert len(tp._pole_flip_cache) == 2  # one entry per dtype
+
+
+def _auto_conf(tmp_path, scalers):
+    conf = _flip_conf(tmp_path, pole_flip_vars=[U, V])
+    conf["preblocks"] = {
+        "per_step": {
+            f"scale_{i}": {"type": "bridgescaler_transform", "args": {"scaler_path": p, "variables": []}}
+            for i, p in enumerate(scalers)
+        }
+    }
+    return conf
+
+
+def test_pole_flip_offsets_auto_searches_every_input_scaler(tmp_path, monkeypatch):
+    import types
+
+    import bridgescaler
+
+    from credit.boundary_padding import resolve_pole_flip
+
+    sc = lambda m, s: types.SimpleNamespace(mean_x_=np.array(m), var_x_=np.array(s) ** 2)  # noqa: E731
+    dicts = {
+        "a.json": {"input": {"ERA5": {U: sc([2.0, 4.0, 6.0], [1.0, 2.0, 3.0])}}},
+        "b.json": {"input": {"ERA5": {V: sc([1.0, 1.0, 1.0], [2.0, 2.0, 2.0])}}},
+    }
+    monkeypatch.setattr(bridgescaler, "load_scaler_dict", lambda p: dicts[p])
+    pad = resolve_pole_flip(_auto_conf(tmp_path, ["a.json", "b.json"]))["model"]["padding_conf"]
+    np.testing.assert_allclose(pad["pole_flip_offsets"], [4.0, 4.0, 4.0, 1.0, 1.0, 1.0])
+
+
+def test_pole_flip_offsets_auto_rejects_non_standardizing_scalers(tmp_path, monkeypatch):
+    import types
+
+    import bridgescaler
+
+    from credit.boundary_padding import resolve_pole_flip
+
+    mm = types.SimpleNamespace(min_x_=np.zeros(3), max_x_=np.ones(3))  # MinMax-like: no mean_x_ / var_x_
+    monkeypatch.setattr(bridgescaler, "load_scaler_dict", lambda p: {"input": {"ERA5": {U: mm, V: mm}}})
+    with pytest.raises(ValueError, match="standardizing scaler"):
+        resolve_pole_flip(_auto_conf(tmp_path, ["mm.json"]))

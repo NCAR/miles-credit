@@ -15,7 +15,9 @@ full-resolution columns for the four-stage 0.25 deg model, so a narrower halo le
 * each ``Attention`` block refreshes its input's halo from the interior first, so the windows see exact copies.
 
 The halo at a layer is ``pad_lon * W / padded_width`` columns for a tensor of width ``W``; it must be a whole number
-at every stage, so ``pad_lon`` and the image width must both divide by ``2 ** n_stages``. Pointwise layers need
+at every stage, so ``pad_lon`` and the image width must both divide by the total longitude downsampling,
+:func:`lon_halo_reduction` (the product of ``cross_embed_strides``, times ``patch_width`` when the cube embedding is
+on; 16 for strides ``[2, 2, 2, 2]``). Pointwise layers need
 nothing. Not changed: the long-range (dilated) attention and GroupNorm statistics still span the whole padded grid,
 and latitude, whose rows do not halve evenly through the stages, keeps the pole padding.
 
@@ -34,12 +36,28 @@ from torch import nn
 REFRESH_ATTR = "_lon_halo_refresh"
 
 
+def lon_halo_reduction(cross_embed_strides, patch_height: int = 1, patch_width: int = 1) -> int:
+    """Total longitude downsampling of the WXFormer encoder: what ``pad_lon`` and the image width must divide by.
+
+    The product of the four ``cross_embed_strides``, times ``patch_width`` when the cube embedding runs (both
+    ``patch_height`` and ``patch_width`` > 1, as in ``CrossFormer.forward``).
+    """
+    strides = [cross_embed_strides] * 4 if isinstance(cross_embed_strides, int) else list(cross_embed_strides)
+    r = 1
+    for s in strides:
+        r *= int(s)
+    if patch_height > 1 and patch_width > 1:
+        r *= int(patch_width)
+    return r
+
+
 def _halo(width: int, pad: int, padded_width: int) -> int:
     h = pad * width / padded_width
     if h != int(h) or 2 * int(h) >= width:
         raise ValueError(
             f"lon halo refresh: a tensor of width {width} would need a halo of {h} columns "
-            f"(pad_lon {pad}, padded width {padded_width}); pad_lon and the image width must divide by 2**n_stages"
+            f"(pad_lon {pad}, padded width {padded_width}); pad_lon and the image width must divide by the total "
+            "longitude downsampling (lon_halo_reduction)"
         )
     return int(h)
 
@@ -101,6 +119,7 @@ def install_lon_halo_refresh(model: nn.Module, pad_lon: int, padded_width: int, 
             and mod.kernel_size == (3, 3)
             and mod.stride == (1, 1)
             and mod.padding == (1, 1)
+            and mod.dilation == (1, 1)
             and mod.padding_mode == "zeros"
         ):
             mod.padding = (0, 0)

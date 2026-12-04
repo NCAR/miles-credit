@@ -1,3 +1,4 @@
+import math
 import torch
 import logging
 import re
@@ -836,7 +837,8 @@ class CrossFormer(BaseModel):
             self.layers.append(nn.ModuleList([cross_embed_layer, transformer_layer]))
 
         if self.use_padding:
-            self.padding_opt = TensorPadding(**padding_conf)
+            # refresh_lon_halo is consumed below (per-layer hooks), not by TensorPadding, which warns about it
+            self.padding_opt = TensorPadding(**{k: v for k, v in padding_conf.items() if k != "refresh_lon_halo"})
 
         # define embedding layer using adjusted sizes
         # if the original sizes were good, adjusted sizes should == original sizes
@@ -913,16 +915,17 @@ class CrossFormer(BaseModel):
         # rebuild the longitude halo from the real columns before every conv and attention block, instead of the
         # convs zero-padding the outer edge of the padded grid. Hooks only; state_dict keys are unchanged.
         if self.use_padding and padding_conf.get("refresh_lon_halo", False):
-            from credit.models.wxformer.lon_halo import install_lon_halo_refresh
+            from credit.models.wxformer.lon_halo import install_lon_halo_refresh, lon_halo_reduction
 
             pad_lon = list(padding_conf.get("pad_lon", (0, 0)))
-            n_stages = len(self.layers)
             if padding_conf.get("mode", "earth") != "earth" or pad_lon[0] != pad_lon[1]:
                 raise ValueError("refresh_lon_halo needs mode 'earth' and a symmetric pad_lon")
-            if pad_lon[0] % 2**n_stages or image_width % 2**n_stages:
+            reduction = lon_halo_reduction(cross_embed_strides, patch_height, patch_width)
+            if pad_lon[0] % reduction or image_width % reduction:
                 raise ValueError(
-                    f"refresh_lon_halo needs pad_lon ({pad_lon[0]}) and image_width ({image_width}) "
-                    f"to divide by 2**{n_stages}"
+                    f"refresh_lon_halo needs pad_lon ({pad_lon[0]}) and image_width ({image_width}) to divide by "
+                    f"{reduction}, the total longitude downsampling (cross_embed_strides {list(cross_embed_strides)}"
+                    f"{f' x patch_width {patch_width}' if reduction != math.prod(cross_embed_strides) else ''})"
                 )
             install_lon_halo_refresh(
                 self,

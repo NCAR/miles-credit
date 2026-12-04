@@ -771,6 +771,127 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
     )
 
 
+def _is_wxformer(mtype) -> bool:
+    """Whether ``model.type`` builds ``credit.models.wxformer.crossformer.CrossFormer`` (or a subclass), the only
+    model that implements ``padding_conf.refresh_lon_halo``."""
+    from credit.models import _MODEL_REGISTRY, _load_model_entry
+
+    if mtype not in _MODEL_REGISTRY:
+        return False
+    try:
+        from credit.models.wxformer.crossformer import CrossFormer
+
+        cls, _msg = _load_model_entry(mtype)
+    except ImportError:
+        return False
+    return isinstance(cls, type) and issubclass(cls, CrossFormer)
+
+
+def _check_padding_conf(conf: dict, rep: _Report) -> None:
+    """Validate ``padding_conf.refresh_lon_halo`` and the pole flip (``pole_flip_vars`` / ``pole_flip_offsets``).
+
+    Without this the constraints surface only at model construction (or, for a non-WXFormer model, never:
+    ``TensorPadding`` takes ``refresh_lon_halo`` through ``**kwargs`` and the model ignores it).
+    """
+    mconf = conf.get("model") or {}
+    pad = mconf.get("padding_conf") or {}
+    if not pad:
+        return
+    where = "model.padding_conf"
+    mode = pad.get("mode", "earth")
+    active = bool(pad.get("activate"))
+
+    if pad.get("refresh_lon_halo"):
+        mtype = mconf.get("type")
+        if not _is_wxformer(mtype):
+            rep.error(
+                f"{where}.refresh_lon_halo",
+                f"refresh_lon_halo is only implemented by WXFormer (wxformer / wxformer_base); model type "
+                f"{mtype!r} would ignore it.",
+                fix="Remove refresh_lon_halo, or use model.type: wxformer_base.",
+            )
+        if not active:
+            rep.warn(
+                f"{where}.refresh_lon_halo", "refresh_lon_halo has no effect while padding_conf.activate is false."
+            )
+        if mode != "earth":
+            rep.error(f"{where}.refresh_lon_halo", f"refresh_lon_halo needs mode: earth (got {mode!r}).")
+        pad_lon = pad.get("pad_lon") or [0, 0]
+        pad_lon = [pad_lon, pad_lon] if isinstance(pad_lon, int) else list(pad_lon)
+        if len(pad_lon) != 2 or pad_lon[0] != pad_lon[1]:
+            rep.error(
+                f"{where}.pad_lon",
+                f"refresh_lon_halo needs a symmetric pad_lon, got {pad_lon}.",
+                fix="Use the same halo on both sides, e.g. pad_lon: [16, 16].",
+            )
+        else:
+            from credit.models.wxformer.lon_halo import lon_halo_reduction
+
+            strides = mconf.get("cross_embed_strides", (4, 2, 2, 2))
+            r = lon_halo_reduction(strides, int(mconf.get("patch_height", 1)), int(mconf.get("patch_width", 1)))
+            width = mconf.get("image_width")
+            bad = [f"pad_lon ({pad_lon[0]})"] if pad_lon[0] % r else []
+            if isinstance(width, int) and width % r:
+                bad.append(f"image_width ({width})")
+            if bad:
+                rep.error(
+                    f"{where}.pad_lon",
+                    f"refresh_lon_halo needs {' and '.join(bad)} to divide by {r}, the total longitude "
+                    f"downsampling (product of cross_embed_strides {strides}, times patch_width when the cube "
+                    "embedding is on): the halo must be a whole number of columns at every stage.",
+                    fix=f"Use a pad_lon that is a multiple of {r}, e.g. pad_lon: [{max(r, pad_lon[0] // r * r)}, "
+                    f"{max(r, pad_lon[0] // r * r)}].",
+                )
+
+    names = pad.get("pole_flip_vars")
+    if not names:
+        return
+    if mode != "earth":
+        rep.error(f"{where}.pole_flip_vars", f"pole_flip_vars needs mode: earth (got {mode!r}).")
+    if "pole_flip_channels" in pad:
+        rep.error(f"{where}.pole_flip_vars", "Give pole_flip_vars or pole_flip_channels, not both.")
+    if isinstance(names, str):
+        rep.error(f"{where}.pole_flip_vars", "pole_flip_vars must be a list of variable keys.")
+        return
+    try:
+        from credit.datasets.gen_2.channel_utils import ChannelSchema, _layout_to_channel_map
+
+        schema = ChannelSchema.load_or_from_config(conf)
+    except Exception as exc:  # noqa: BLE001
+        schema = None
+        rep.warn(f"{where}.pole_flip_vars", f"Could not build the channel schema to check the variables: {exc}")
+    if schema is not None:
+        inputs = _layout_to_channel_map(schema.input_layout)
+        for name in names:
+            if name not in inputs:
+                rep.error(
+                    f"{where}.pole_flip_vars",
+                    f"{name!r} is not a model input variable.",
+                    fix=_suggest(name, list(inputs)).strip() or None,
+                )
+    offsets = pad.get("pole_flip_offsets", "auto")
+    if offsets == "auto":
+        from credit.boundary_padding import _find_input_scaler_paths
+
+        if not _find_input_scaler_paths(conf.get("preblocks") or {}):
+            rep.error(
+                f"{where}.pole_flip_offsets",
+                "pole_flip_offsets: auto (the default) reads 2 mu / sigma from an input bridgescaler_transform "
+                "preblock, but none scales the input.",
+                fix="Add the input scaler preblock, or give pole_flip_offsets as a dict {var_key: offsets} "
+                "(0 for zero-mean channels).",
+            )
+    elif isinstance(offsets, dict):
+        extra = [k for k in offsets if k not in names]
+        if extra:
+            rep.warn(f"{where}.pole_flip_offsets", f"Offsets for variables not in pole_flip_vars are ignored: {extra}")
+    elif not isinstance(offsets, (int, float)):
+        rep.error(
+            f"{where}.pole_flip_offsets",
+            f"pole_flip_offsets must be 'auto', a number or a dict {{var_key: offsets}}, got {type(offsets).__name__}.",
+        )
+
+
 def _first_indivisible_stage(height, width, strides, kernels, global_ws, local_ws):
     """Walk the encoder stages; return the first that a window size cannot tile.
 
@@ -1615,6 +1736,7 @@ def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
             _check_registry_keys,
             _check_channel_counts,
             _check_model_geometry,
+            _check_padding_conf,
             _check_loss_pipeline,
             _check_transformed_variance_weights,
             _check_trainer,
