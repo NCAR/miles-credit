@@ -1,5 +1,6 @@
 import logging
 import math
+from collections.abc import Sequence
 from typing import Tuple, Optional, List, Union, Any, Type
 from types import SimpleNamespace
 import yaml
@@ -47,7 +48,7 @@ def circular_pad1d(x, pad):
     return torch.cat((x[..., -pad:], x, x[..., :pad]), dim=-1)
 
 
-def _as_pad_pair(pad):
+def _as_pad_pair(pad: Union[int, float, Sequence[int]]) -> Tuple[int, int]:
     """Normalize a ``pad_lat``/``pad_lon`` entry to a ``(before, after)`` pair.
 
     ``TensorPadding`` indexes these as two-element sequences, as do ``fuxi`` and
@@ -62,13 +63,25 @@ def _as_pad_pair(pad):
 
     Returns:
         Tuple[int, int]: The ``(before, after)`` widths.
+
+    Raises:
+        TypeError: if *pad* or one of its entries is a ``bool`` (``True`` would
+            otherwise pass as ``1``).
+        ValueError: if *pad* is a sequence without exactly two entries, or a width
+            is negative. ``credit_main_parser`` rejects negative widths, but
+            ``train_gen2`` does not run it.
     """
-    if isinstance(pad, (int, float)):
-        return (int(pad), int(pad))
-    pad = tuple(int(p) for p in pad)
-    if len(pad) != 2:
+    entries = [pad] if isinstance(pad, (int, float)) else list(pad)
+    if any(isinstance(p, bool) for p in entries):
+        raise TypeError(f"padding widths must be numbers, not booleans, got {pad!r}")
+    if len(entries) == 1 and isinstance(pad, (int, float)):
+        entries = entries * 2
+    if len(entries) != 2:
         raise ValueError(f"padding must be an int or a 2-element sequence, got {pad!r}")
-    return pad
+    widths = (int(entries[0]), int(entries[1]))
+    if any(w < 0 for w in widths):
+        raise ValueError(f"padding widths must be non-negative, got {pad!r}")
+    return widths
 
 
 def bchw_to_bhwc(x: torch.Tensor) -> torch.Tensor:

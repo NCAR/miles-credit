@@ -11,7 +11,7 @@ from credit.parser import load_custom_model_modules
 from credit.models.unet import SegmentationModel
 from credit.models.wxformer.crossformer import CrossFormer
 from credit.models.fuxi import Fuxi
-from credit.models.swin import SwinTransformerV2Cr
+from credit.models.swin import SwinTransformerV2Cr, _as_pad_pair
 from credit.distributed import ignore_static_attn_mask_buffers
 from credit.parser import credit_main_parser
 
@@ -291,6 +291,52 @@ def test_swin_attn_mask_excluded_from_ddp_buffer_sync():
     # every other buffer keeps synchronizing
     others = [name for name, _ in model.named_buffers() if name.rsplit(".", 1)[-1] != "attn_mask"]
     assert not set(others) & set(model._ddp_params_and_buffers_to_ignore)
+
+
+def test_persistent_attn_mask_keeps_ddp_buffer_sync():
+    """Only non-persistent ``attn_mask`` buffers are ignored: a persistent one may be updated, so it must sync."""
+
+    class Block(torch.nn.Module):
+        def __init__(self, persistent):
+            super().__init__()
+            self.register_buffer("attn_mask", torch.zeros(2, 2), persistent=persistent)
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.static = Block(persistent=False)
+            self.dynamic = Block(persistent=True)
+            self.register_buffer("attn_mask", torch.zeros(2), persistent=False)  # on the root module itself
+
+    model = Model()
+    model._ddp_params_and_buffers_to_ignore = ["dynamic.other"]  # pre-existing entries are kept
+
+    assert sorted(ignore_static_attn_mask_buffers(model)) == ["attn_mask", "static.attn_mask"]
+    assert sorted(model._ddp_params_and_buffers_to_ignore) == ["attn_mask", "dynamic.other", "static.attn_mask"]
+
+
+@pytest.mark.parametrize(
+    ("pad", "expected"),
+    [(4, (4, 4)), (4.0, (4, 4)), ([3, 5], (3, 5)), ((0, 2), (0, 2)), (0, (0, 0))],
+)
+def test_as_pad_pair_valid(pad, expected):
+    assert _as_pad_pair(pad) == expected
+
+
+@pytest.mark.parametrize(
+    ("pad", "error"),
+    [
+        (True, TypeError),  # bool subclasses int: would otherwise pad by 1
+        ([True, 2], TypeError),
+        (-1, ValueError),
+        ([3, -2], ValueError),
+        ([1, 2, 3], ValueError),
+        ([4], ValueError),
+    ],
+)
+def test_as_pad_pair_rejects(pad, error):
+    with pytest.raises(error):
+        _as_pad_pair(pad)
 
 
 if __name__ == "__main__":

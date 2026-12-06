@@ -329,7 +329,7 @@ def should_not_checkpoint(module):
     return isinstance(module, exclude_types)
 
 
-def ignore_static_attn_mask_buffers(module):
+def ignore_static_attn_mask_buffers(module: nn.Module) -> list[str]:
     """Exclude Swin's static attention masks from DDP buffer synchronization.
 
     ``SwinTransformerV2CrBlock._make_attention_mask`` registers ``attn_mask`` as
@@ -349,13 +349,22 @@ def ignore_static_attn_mask_buffers(module):
     Parameters, gradients and all other buffers synchronize as before. Must be
     called *before* the module is handed to DDP.
 
+    Only buffers registered with ``persistent=False`` are excluded. This function
+    runs on every model before DDP wrapping, so a persistent (checkpointed, and
+    possibly updated) ``attn_mask`` in another or a custom model keeps
+    synchronizing.
+
     Args:
         module (nn.Module): The unwrapped model.
 
     Returns:
         List[str]: Fully-qualified buffer names newly added to the ignore list.
     """
-    masks = {name: buf for name, buf in module.named_buffers() if name.rsplit(".", 1)[-1] == "attn_mask"}
+    masks = {}
+    for prefix, submodule in module.named_modules():
+        buf = submodule._buffers.get("attn_mask")
+        if buf is not None and "attn_mask" in submodule._non_persistent_buffers_set:
+            masks[f"{prefix}.attn_mask" if prefix else "attn_mask"] = buf
     if not masks:
         return []
 
