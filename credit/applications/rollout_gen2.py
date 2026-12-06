@@ -42,6 +42,7 @@ import torch.distributed as dist
 import yaml
 from torch.utils.data import DataLoader
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.multi_source import MultiSourceDataset
 from credit.datasets.gen_2.channel_utils import ChannelSchema
 from credit.datasets.gen_2._utils import to_calendar  # pyright: ignore[reportPrivateUsage]
@@ -149,6 +150,7 @@ def _parse_args(argv: list[str] | None = None) -> Namespace:
 
 def main() -> None:
     args = _parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
 
     # ── Load config ──────────────────────────────────────────────────────────
     try:
@@ -164,6 +166,9 @@ def main() -> None:
     )
     assert "inference" in conf, "Config is missing an 'inference:' section. Use example-end-to-end.yml as a template."
 
+    # Relative paths in the config resolve against its directory, not the cwd.
+    # Done before the CLI overrides, so --save-dir stays relative to the cwd like any other CLI path.
+    resolve_config_paths(conf, args.model_config)
     conf["save_loc"] = os.path.expandvars(conf["save_loc"])
 
     # ── CLI overrides ─────────────────────────────────────────────────────────

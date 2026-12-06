@@ -37,10 +37,11 @@ import torch
 import xarray as xr
 from tqdm import tqdm
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.local import LocalDataset
 from credit.datasets.gen_2.channel_utils import build_channel_layout, resolve_level_ids, resolve_num_levels, update_x
 from credit.preblock import build_preblocks, apply_preblocks
-from credit.models import load_model
+from credit.models import build_trained_shapes, load_model
 from credit.seed import seed_everything
 from credit.distributed import get_rank_info, select_device, setup, distributed_model_wrapper
 from credit.models.checkpoint import load_model_state, load_state_dict_error_handler
@@ -295,7 +296,7 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
     if mode == "none":
         model = load_model(conf, load_weights=True).to(device)
     elif mode == "ddp":
-        model = load_model(conf).to(device)
+        model = build_trained_shapes(load_model(conf), conf).to(device)
         model = distributed_model_wrapper(conf, model, device)
         ckpt = torch.load(
             os.path.join(os.path.expandvars(conf["save_loc"]), "checkpoint.pt"),
@@ -425,6 +426,7 @@ Examples:
     )
 
     args = parser.parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
 
     # ---- Logging ----
     root = logging.getLogger()
@@ -442,6 +444,8 @@ Examples:
         "rollout_realtime_gen2.py requires the v2 nested data schema. For v1 configs use rollout_realtime.py."
     )
 
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, args.model_config)
     conf["save_loc"] = os.path.expandvars(conf["save_loc"])
     _inject_flat_schema(conf)
 

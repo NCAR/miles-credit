@@ -141,10 +141,11 @@ preblocks:
   per_step:
     # Move every tensor to the GPU first, so log_transform / scaler / concat
     # operate on device-resident data instead of copying on every block.
+    # auto = CUDA if usable, else MPS, else CPU (e.g. preprocessing on a CPU node).
     to_device:
       type: to_device
       args:
-        device: cuda
+        device: auto
     log_trans:
       type: "log_transform"
       args:
@@ -437,7 +438,7 @@ inference:
 ### ONLY USED WITH CLI "submit": credit submit --mode train --cluster derecho -c example-end-to-end.yml
 pbs: #derecho
   conda: "credit-derecho"
-  project: "NAML0001"
+  # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
   job_name: "wxformer_1deg_6hr_gen2"
   walltime: "12:00:00"
   nodes: 8
