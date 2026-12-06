@@ -1,5 +1,6 @@
 from os.path import expandvars
 
+import torch
 from bridgescaler import load_scaler_dict, scale_var_dict
 from credit.postblock.base import BasePostblock
 from credit.preblock._utils import (
@@ -7,6 +8,22 @@ from credit.preblock._utils import (
     _flatten_spatial_tensors,
     _unflatten_spatial_tensors,
 )  # shared utilities — live in preblock but used by both pre and postblocks
+
+
+def _upcast_half(tree):
+    """Copy of a nested dict with every bfloat16/float16 tensor cast to float32.
+
+    Under autocast the model output (and so ``y_processed``) is bfloat16. bridgescaler >= 0.9 casts the scaler
+    statistics to the input dtype, so an inverse transform of bfloat16 output stays bfloat16: physical fields such as
+    temperature (~280 K, where bfloat16 resolves ~2 K) lose almost all their precision before the physics and the
+    loss. Older bridgescaler promoted to float32 through its float32 statistics; casting here gives float32 output
+    whatever the bridgescaler version.
+    """
+    if isinstance(tree, dict):
+        return {k: _upcast_half(v) for k, v in tree.items()}
+    if torch.is_tensor(tree) and tree.dtype in (torch.bfloat16, torch.float16):
+        return tree.float()
+    return tree
 
 
 class BridgeScalerTransform(BasePostblock):
@@ -101,7 +118,7 @@ class BridgeScalerTransform(BasePostblock):
                     raise ValueError(f"spatial_variables must also be selected by `variables` (missing: {missing}).")
             self.variables_expanded = True
         flattened, spatial_shapes = _flatten_spatial_tensors(batch_dict[self.key], self.spatial_variables)
-        scaled = scale_var_dict(flattened, self.scaler, self.method, self.variables)
+        scaled = scale_var_dict(_upcast_half(flattened), self.scaler, self.method, self.variables)
         batch_dict[self.key] = _unflatten_spatial_tensors(
             scaled, spatial_shapes
         )  # returns a new dict; reassign back into batch_dict
