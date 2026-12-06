@@ -19,6 +19,8 @@ Usage::
 """
 
 import argparse
+from collections.abc import Sequence
+from typing import Optional
 
 import numpy as np
 import torch
@@ -80,7 +82,7 @@ def _scaler(mean, std, spatial, n_samples):
     return sc
 
 
-def build_scaler_dict(mean_path, std_path, n_samples=N_SAMPLES):
+def build_scaler_dict(mean_path: str, std_path: str, n_samples: int = N_SAMPLES) -> dict:
     """Return ``{"input": {...}, "target": {...}}`` in ``save_scaler_dict`` layout.
 
     ``input`` holds everything the model reads (prognostic and dynamic forcing),
@@ -103,7 +105,7 @@ def build_scaler_dict(mean_path, std_path, n_samples=N_SAMPLES):
     return {section: {SOURCE: dict(sorted(entries.items()))} for section, entries in sections.items()}
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> None:
     from bridgescaler import save_scaler_dict
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

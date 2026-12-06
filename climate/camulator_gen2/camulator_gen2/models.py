@@ -15,13 +15,19 @@ optimizer exists. The released checkpoint (epoch 69) was trained with
 """
 
 import logging
+from collections.abc import Iterable
+from typing import Optional
+
+from torch import nn
 
 from credit.models.camulator import Camulator
 
 logger = logging.getLogger(__name__)
 
 
-def freeze_layers(model, trainable_layers=None, frozen_layers=None):
+def freeze_layers(
+    model: nn.Module, trainable_layers: Optional[Iterable[str]] = None, frozen_layers: Optional[Iterable[str]] = None
+) -> None:
     """Apply HF's ``frozen_layers`` then ``trainable_layers`` rules (substring match on parameter names)."""
     frozen_layers = list(frozen_layers or [])
     trainable_layers = list(trainable_layers or [])
@@ -57,7 +63,9 @@ class HFCamulator(Camulator):
         **kwargs: passed to :class:`~credit.models.camulator.Camulator`.
     """
 
-    def __init__(self, trainable_layers=None, frozen_layers=None, **kwargs):
+    def __init__(
+        self, trainable_layers: Optional[Iterable[str]] = None, frozen_layers: Optional[Iterable[str]] = None, **kwargs
+    ) -> None:
         super().__init__(**kwargs)
         self.trainable_layers = list(trainable_layers or [])
         self.frozen_layers = list(frozen_layers or [])

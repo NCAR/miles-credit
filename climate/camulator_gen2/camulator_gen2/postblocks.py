@@ -16,6 +16,8 @@ already match HF on CAMulator's hybrid-sigma grid. Two things are missing:
 """
 
 import os
+from collections.abc import Sequence
+from typing import Optional, Union
 
 import numpy as np
 import torch
@@ -67,14 +69,14 @@ class HFTracerFixer(BasePostblock):
 
     def __init__(
         self,
-        mean_path,
-        std_path,
-        tracer_vars,
-        tracer_thres=0.0,
-        tracer_thres_max=None,
-        replicate_level0_stats_bug=True,
-        key="y_processed",
-    ):
+        mean_path: str,
+        std_path: str,
+        tracer_vars: Sequence[str],
+        tracer_thres: Union[float, Sequence[float]] = 0.0,
+        tracer_thres_max: Optional[Union[float, Sequence[float]]] = None,
+        replicate_level0_stats_bug: bool = True,
+        key: str = "y_processed",
+    ) -> None:
         super().__init__()
         self.tracer_vars = list(tracer_vars)
         n = len(self.tracer_vars)
@@ -141,7 +143,7 @@ class HFWaterFixer(GlobalWaterFixer, BasePostblock):
         **kwargs: arguments of :class:`credit.postblock.conservation.GlobalWaterFixer`.
     """
 
-    def __init__(self, penalty_key="water_conservation_loss", **kwargs):
+    def __init__(self, penalty_key: str = "water_conservation_loss", **kwargs) -> None:
         super().__init__(**kwargs)
         self.penalty_key = penalty_key
 
