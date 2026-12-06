@@ -75,7 +75,10 @@ class WarmupStableDecayScheduler(LRScheduler):
 
     Steps are batch-level, like ``LinearWarmupCosineScheduler``: the gen2 trainer steps it once per micro-batch,
     so with gradient accumulation give the step counts in micro-batches (optimizer steps x grad_accum_every).
-    The state is ``last_epoch``, so resume through ``scheduler_state_dict`` continues the schedule.
+
+    Resume through ``scheduler_state_dict`` restores the progress (``last_epoch``) but keeps the schedule
+    arguments of the current config (see :meth:`load_state_dict`), so a run saved during the constant phase can
+    be extended or given a different decay by editing ``decay_start``, ``total_steps``, ``min_lr`` or ``decay``.
 
     Args:
         optimizer: Wrapped optimizer.
@@ -115,6 +118,22 @@ class WarmupStableDecayScheduler(LRScheduler):
             return [base * step / self.warmup_steps for base in self.base_lrs]
         u = wsd_factor(step, self.warmup_steps, self.decay_start, self.total_steps, self.decay)
         return [self.min_lr + (base - self.min_lr) * u for base in self.base_lrs]
+
+    # Schedule arguments; on resume they come from the config, not the checkpoint.
+    _CONFIG_FIELDS = ("warmup_steps", "decay_start", "total_steps", "min_lr", "decay")
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        """Restore the progress from ``state_dict`` and keep this instance's schedule arguments.
+
+        ``LRScheduler.load_state_dict`` would overwrite the schedule arguments with the checkpoint's, silently
+        ignoring a changed config. The optimizer's LR is then set for the restored step, so the first step after
+        resume already follows the current schedule.
+        """
+        super().load_state_dict({k: v for k, v in state_dict.items() if k not in self._CONFIG_FIELDS})
+        lrs = self.get_lr()
+        for group, lr in zip(self.optimizer.param_groups, lrs):
+            group["lr"] = lr
+        self._last_lr = list(lrs)
 
 
 def load_scheduler(optimizer, conf):

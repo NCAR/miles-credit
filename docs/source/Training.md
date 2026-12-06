@@ -143,12 +143,15 @@ micro-batches (optimizer steps × A):
 ```yaml
     scheduler:
         scheduler_type: warmup-stable-decay
-        warmup_steps: 4000      # 1,000 optimizer steps x A = 4
+        warmup_steps: 4000      # 1,000 optimizer steps × A, with A = 4
         decay_start: 136000    # constant until 34,000 optimizer steps
         total_steps: 160000    # 1-sqrt decay to min_lr over the last 6,000
         min_lr: 1.0e-5
         decay: 1-sqrt          # or linear
 ```
+
+On resume the schedule arguments come from the config, not the checkpoint, so a run saved during the
+constant phase can be extended by raising `decay_start` and `total_steps`, or given a different `decay`.
 
 ## Gen2 parallelism: FSDP2, tensor parallel, and domain parallel
 
