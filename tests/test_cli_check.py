@@ -918,13 +918,26 @@ def test_plot_denorm_ready_clean_config_is_silent(conf):
     assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "warning")
 
 
-def test_plot_denorm_warns_without_inverse_scaler(conf):
+def test_plot_denorm_is_info_without_inverse_scaler(conf):
+    """Optional plotting flag: a config that trains in normalized space must not fail --strict."""
     per_step = conf["postblocks"]["per_step"]
     for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
         del per_step[name]
     rep = _run(conf)
-    msgs = [f for f in rep.findings if f.severity == "warning" and "credit plot --denorm" in f.message]
-    assert len(msgs) == 1 and msgs[0].where == "postblocks.per_step", _text(rep, "warning")
+    msgs = [f for f in rep.findings if "credit plot --denorm" in f.message]
+    assert len(msgs) == 1 and msgs[0].severity == "info" and msgs[0].where == "postblocks.per_step", _text(rep, "info")
+
+
+def test_plot_denorm_accepts_era5_normalizer(conf):
+    per_step = conf["postblocks"]["per_step"]
+    for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
+        del per_step[name]
+    conf["preblocks"]["per_step"] = {
+        "norm": {"type": "era5_normalizer", "args": {"mean_path": "/m.nc", "std_path": "/s.nc"}},
+        **conf["preblocks"]["per_step"],
+    }
+    rep = _run(conf)
+    assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "info")
 
 
 @pytest.mark.parametrize(

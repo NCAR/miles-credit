@@ -969,18 +969,22 @@ def _check_channel_counts(conf: dict, rep: _Report) -> None:
 
 
 def _check_plot_denorm_ready(conf: dict, rep: _Report) -> None:
-    """Warn when ``credit plot --denorm`` would have nothing to denormalize with.
+    """Note when ``credit plot --denorm`` would have nothing to denormalize with.
 
-    ``--denorm`` needs an inverse ``bridgescaler_transform`` acting on ``y_processed``; the rule
-    lives in ``credit.cli._plot._denorm_block_confs`` so the two cannot drift apart.
+    ``--denorm`` needs an inverse ``bridgescaler_transform`` acting on ``y_processed`` or an
+    ``era5_normalizer`` preblock; the rule lives in ``credit.cli._plot._denorm_block_confs`` so the
+    two cannot drift apart. This is INFO, not a warning: ``--denorm`` is an optional quick-look flag,
+    and a config that trains in normalized space is valid, so it must not fail ``--strict``.
     """
     from ._plot import _denorm_block_confs
 
     try:
         _denorm_block_confs(conf)
     except ValueError as exc:
-        rep.warn(
-            "postblocks.per_step", "`credit plot --denorm` cannot convert model output to physical units.", fix=str(exc)
+        rep.info(
+            "postblocks.per_step",
+            "`credit plot --denorm` cannot convert model output to physical units (optional; training is unaffected).",
+            fix=str(exc),
         )
 
 

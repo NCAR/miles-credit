@@ -1,6 +1,6 @@
-"""Unit tests for credit plot helpers: _build_channel_map and the postblock-based --denorm path.
+"""Tests for credit plot: _build_channel_map, the --denorm paths (inverse scaler or era5_normalizer), and _plot.
 
-All tests run on CPU with no real data files; the bridgescaler file is synthesized in tmp_path.
+All tests run on CPU with no real data files; the bridgescaler and mean/std files are synthesized in tmp_path.
 """
 
 import math
@@ -174,8 +174,9 @@ class TestDenormBlockConfs:
         from credit.cli import _denorm_block_confs
 
         conf = {"postblocks": {"per_step": {"reconstruct": {"type": "reconstruct"}}}}
-        with pytest.raises(ValueError, match="bridgescaler_transform"):
+        with pytest.raises(ValueError, match="bridgescaler_transform") as exc:
             _denorm_block_confs(conf)
+        assert "era5_normalizer" in str(exc.value) and "training chain" in str(exc.value)
 
     def test_forward_only_scaler_is_not_an_inverse(self, tmp_path):
         from credit.cli import _denorm_block_confs
@@ -184,6 +185,13 @@ class TestDenormBlockConfs:
         conf["postblocks"]["per_step"]["scaler"]["args"]["method"] = "transform"
         with pytest.raises(ValueError):
             _denorm_block_confs(conf)
+
+    def test_target_twin_reconstruct_with_default_out_key_is_dropped(self, tmp_path):
+        from credit.cli import _denorm_block_confs
+
+        conf = _denorm_conf(_make_scaler(tmp_path))
+        conf["postblocks"]["per_step"]["reconstruct_target"] = {"type": "reconstruct", "args": {"in_key": "y"}}
+        assert list(_denorm_block_confs(conf)) == ["reconstruct", "scaler"]
 
     def test_missing_postblocks_raises(self):
         from credit.cli import _denorm_block_confs
@@ -269,6 +277,205 @@ class TestDenormalizeTransforms:
         assert torch.allclose(out, torch.full_like(out, 9.0))
 
 
+# ---------------------------------------------------------------------------
+# era5_normalizer (mean/std NetCDF) configs
+# ---------------------------------------------------------------------------
+
+
+def _make_mean_std(tmp_path):
+    import numpy as np
+    import xarray as xr
+
+    std_t = [math.sqrt(v) for v in VAR_T]
+    mean = xr.Dataset({"T": ("level", np.array(MEAN_T)), "SP": ((), MEAN_SP[0])})
+    std = xr.Dataset({"T": ("level", np.array(std_t)), "SP": ((), math.sqrt(VAR_SP[0]))})
+    mean_path, std_path = str(tmp_path / "mean.nc"), str(tmp_path / "std.nc")
+    mean.to_netcdf(mean_path)
+    std.to_netcdf(std_path)
+    return mean_path, std_path
+
+
+def _normalizer_conf(tmp_path, postblocks=None):
+    mean_path, std_path = _make_mean_std(tmp_path)
+    return {
+        "preblocks": {
+            "per_step": {
+                "norm": {"type": "era5_normalizer", "args": {"mean_path": mean_path, "std_path": std_path}},
+                "concat": {"type": "concat"},
+            }
+        },
+        "postblocks": postblocks or {},
+    }
+
+
+class TestEra5NormalizerRoute:
+    def test_block_confs_fall_back_to_default_reconstruct(self, tmp_path):
+        from credit.cli import _denorm_block_confs
+
+        assert _denorm_block_confs(_normalizer_conf(tmp_path)) == {"reconstruct": {"type": "reconstruct"}}
+
+    def test_block_confs_keep_configured_reconstruct_only(self, tmp_path):
+        from credit.cli import _denorm_block_confs
+
+        postblocks = {"per_step": {"rec": {"type": "reconstruct", "args": {"detach": False}}}}
+        assert list(_denorm_block_confs(_normalizer_conf(tmp_path, postblocks))) == ["rec"]
+
+    def test_inverse_scaler_takes_precedence(self, tmp_path):
+        from credit.cli import _build_denorm_chain
+
+        conf = _normalizer_conf(tmp_path, _denorm_conf(_make_scaler(tmp_path))["postblocks"])
+        assert len(_build_denorm_chain(conf)) == 2  # reconstruct + scaler, no mean/std step
+
+    def test_inverts_mean_std_to_physical_units(self, tmp_path, metadata):
+        from credit.cli import _build_denorm_chain, _denormalize
+
+        chain = _build_denorm_chain(_normalizer_conf(tmp_path))
+        out = _denormalize(chain, metadata, torch.ones(1, 4, 2, 3))
+        for lev, mean in enumerate(MEAN_T):
+            assert torch.allclose(out[T_KEY][0, lev, 0], torch.full((2, 3), mean + 2.0))  # std = sqrt(4)
+        assert torch.allclose(out[SP_KEY][0, 0, 0], torch.full((2, 3), MEAN_SP[0] + 2000.0))
+
+    def test_round_trips_the_preblock(self, tmp_path):
+        from credit.preblock.norm import ERA5Normalizer
+
+        mean_path, std_path = _make_mean_std(tmp_path)
+        norm = ERA5Normalizer(mean_path, std_path)
+        x = torch.randn(2, 3, 1, 4, 5) * 10 + 260
+        assert torch.allclose(norm.denormalize_tensor(T_KEY, norm._normalize_tensor(T_KEY, x)), x, atol=1e-4)
+        unknown = torch.randn(1, 1, 1, 2, 2)
+        assert norm.denormalize_tensor("ERA5/prognostic/2d/NOT_IN_FILE", unknown) is unknown
+
+
+# ---------------------------------------------------------------------------
+# _plot end to end (checkpoint, model and dataset stubbed; no cartopy downloads)
+# ---------------------------------------------------------------------------
+
+H, W = 4, 8
+
+
+@pytest.fixture
+def plot_env(tmp_path, monkeypatch, metadata):
+    """Stub model/dataset/preblocks so ``_plot`` runs one tiny forward pass on CPU.
+
+    The model is the identity, the input is all ones and the truth all zeros, so in physical units
+    the prediction is mean + std and the truth is the mean.
+    """
+    import sys
+
+    import credit.models
+    import credit.preblock
+    from credit.datasets.gen_2 import multi_source
+
+    for mod in ("cartopy", "cartopy.crs", "cartopy.feature"):
+        monkeypatch.setitem(sys.modules, mod, None)  # force the plain matplotlib branch
+
+    class _Identity(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    class _Dataset:
+        datetimes = ["2020-01-01T00"]
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __getitem__(self, idx):
+            return {"dummy": torch.zeros(1)}
+
+    batch = {"x": torch.ones(1, 4, 1, H, W), "y": torch.zeros(1, 4, 1, H, W), "metadata": metadata}
+    monkeypatch.setattr(credit.models, "load_model", lambda conf, load_weights=False: _Identity())
+    monkeypatch.setattr(multi_source, "MultiSourceDataset", _Dataset)
+    monkeypatch.setattr(credit.preblock, "build_preblocks", lambda conf: {})
+    monkeypatch.setattr(credit.preblock, "apply_preblocks", lambda blocks, b, device=None: dict(batch))
+
+    torch.save({"model_state_dict": {}, "epoch": 3}, tmp_path / "checkpoint.pt")
+    return tmp_path
+
+
+def _run_plot(tmp_path, conf, fields, denorm, level=0):
+    import argparse
+
+    import yaml
+
+    from credit.cli import _plot
+
+    conf = {**_make_conf(vars_3d=["T"], vars_2d=["SP"]), "save_loc": str(tmp_path), **conf}
+    cfg = tmp_path / "plot.yml"
+    cfg.write_text(yaml.safe_dump(conf))
+    args = argparse.Namespace(
+        config=str(cfg),
+        denorm=denorm,
+        checkpoint=None,
+        output_dir=str(tmp_path / "plots"),
+        sample_date=None,
+        field=fields,
+        level=level,
+    )
+    _plot(args)
+    return sorted(p.name for p in (tmp_path / "plots").iterdir())
+
+
+def _plot_module():
+    """``credit.cli._plot`` the module; the attribute ``credit.cli._plot`` is the ``_plot`` function."""
+    import sys
+
+    import credit.cli  # noqa: F401  (ensures the submodule is imported)
+
+    return sys.modules["credit.cli._plot"]
+
+
+class TestPlotEndToEnd:
+    def test_normalised(self, plot_env):
+        assert _run_plot(plot_env, {}, ["T", "SP"], denorm=False, level=2) == ["SP_lev00.png", "T_lev02.png"]
+
+    def test_denorm_with_inverse_scaler(self, plot_env, monkeypatch):
+        plot_mod = _plot_module()
+
+        seen = {}
+        real = plot_mod._denormalize
+
+        def _spy(chain, metadata, tensor):
+            out = real(chain, metadata, tensor)
+            seen.setdefault("pred" if tensor.max() > 0 else "truth", out)
+            return out
+
+        monkeypatch.setattr(plot_mod, "_denormalize", _spy)
+        conf = _denorm_conf(_make_scaler(plot_env))
+        assert _run_plot(plot_env, conf, ["T", SP_KEY], denorm=True) == [
+            "ERA5_prognostic_2d_SP_lev00.png",
+            "T_lev00.png",
+        ]
+        assert torch.allclose(seen["truth"][SP_KEY], torch.full_like(seen["truth"][SP_KEY], MEAN_SP[0]))
+        assert torch.allclose(seen["pred"][SP_KEY], torch.full_like(seen["pred"][SP_KEY], MEAN_SP[0] + 2000.0))
+
+    def test_denorm_with_era5_normalizer(self, plot_env):
+        assert _run_plot(plot_env, _normalizer_conf(plot_env), ["SP"], denorm=True) == ["SP_lev00.png"]
+
+    def test_level_is_clamped_to_the_variable(self, plot_env):
+        assert _run_plot(plot_env, _normalizer_conf(plot_env), ["T"], denorm=True, level=99) == ["T_lev02.png"]
+
+    @pytest.mark.parametrize("denorm", [False, True])
+    def test_missing_field_is_reported(self, plot_env, capsys, denorm):
+        conf = _normalizer_conf(plot_env) if denorm else {}
+        assert _run_plot(plot_env, conf, ["NOPE", "SP"], denorm=denorm) == ["SP_lev00.png"]
+        assert "Field 'NOPE' not found. Available: SP, T" in capsys.readouterr().err
+
+    def test_ambiguous_field_is_reported(self, plot_env, monkeypatch, capsys):
+        plot_mod = _plot_module()
+
+        other = "OTHER/prognostic/2d/SP"
+        real = plot_mod._denormalize
+
+        def _two_sources(chain, metadata, tensor):
+            out = real(chain, metadata, tensor)
+            return {**out, other: out[SP_KEY]}
+
+        monkeypatch.setattr(plot_mod, "_denormalize", _two_sources)
+        assert _run_plot(plot_env, _normalizer_conf(plot_env), ["SP", "T"], denorm=True) == ["T_lev00.png"]
+        err = capsys.readouterr().err
+        assert "ambiguous" in err and other in err and SP_KEY in err
+
+
 class TestPlotFailFast:
     def test_exits_before_loading_model_when_no_inverse_scaler(self, tmp_path, capsys):
         import argparse
@@ -284,6 +491,23 @@ class TestPlotFailFast:
             _plot(args)
         assert exc.value.code == 1
         assert "inverse scaler" in capsys.readouterr().err
+
+    def test_missing_mean_std_file_exits_cleanly(self, tmp_path, capsys):
+        import argparse
+
+        import yaml
+
+        from credit.cli import _plot
+
+        conf = _normalizer_conf(tmp_path)
+        conf["preblocks"]["per_step"]["norm"]["args"]["mean_path"] = str(tmp_path / "missing.nc")
+        cfg = tmp_path / "c.yml"
+        cfg.write_text(yaml.safe_dump({"save_loc": str(tmp_path), **conf}))
+        args = argparse.Namespace(config=str(cfg), denorm=True, checkpoint=None, output_dir=None)
+        with pytest.raises(SystemExit) as exc:
+            _plot(args)
+        assert exc.value.code == 1
+        assert "\n--denorm: [Errno 2] No such file" in capsys.readouterr().err
 
 
 class TestResolveField:

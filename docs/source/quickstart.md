@@ -409,11 +409,11 @@ credit plot -c my_experiment.yml --field VAR_2T --denorm
 credit plot -c my_experiment.yml --field VAR_2T SP VAR_10U --denorm
 
 # Specific pressure level (index into your levels list)
-credit plot -c my_experiment.yml --field U --level 5 --denorm
+credit plot -c my_experiment.yml --field temperature --level 5 --denorm
 ```
 
-`--denorm` runs the inverse scaler from your `postblocks.per_step` to show physical
-units. `--field` takes the variable names from your `data.source` config (use the full key,
+`--denorm` runs the inverse scaler from your `postblocks.per_step` (or inverts the
+`era5_normalizer` preblock's mean/std files) to show physical units. `--field` takes the variable names from your `data.source` config (use the full key,
 e.g. `ERA5/prognostic/2d/VAR_2T`, if a short name is ambiguous). Plots are saved to
 `<save_loc>/plots/`. No GPU required — runs on CPU.
 
@@ -423,7 +423,7 @@ e.g. `ERA5/prognostic/2d/VAR_2T`, if a short name is ambiguous). Plots are saved
 |---|---|
 | Recognisable weather patterns after ~10 epochs | Training is going well |
 | Uniform grey prediction | Too few epochs, or LR/normalisation problem |
-| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` pre/postblocks |
+| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` pre/postblocks (or `mean_path` / `std_path` if using the `era5_normalizer` preblock) |
 | Small smooth difference map | Model is converging correctly |
 
 > **More detail**: `credit plot --help`

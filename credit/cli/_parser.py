@@ -371,7 +371,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--denorm",
         action="store_true",
-        help="Show physical units by running the inverse scaler in postblocks.per_step",
+        help="Show physical units: runs the inverse scaler in postblocks.per_step, or inverts an "
+        "era5_normalizer preblock. Plots the first sample and output time step.",
     )
 
     # ---- ask ----

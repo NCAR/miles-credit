@@ -42,8 +42,18 @@ data:
           vars_2D: [SP, VAR_2T, ...]
         diagnostic:
           vars_2D: [precip, evap, ...]
-  mean_path: /path/to/mean.nc
-  std_path:  /path/to/std.nc
+preblocks:
+  per_step:
+    scaler:                  # or `type: era5_normalizer` with mean_path/std_path
+      type: bridgescaler_transform
+      args: {scaler_path: /path/to/scaler.json, method: transform}
+    concat: {type: concat}   # every preblock chain ends with concat
+postblocks:
+  per_step:
+    reconstruct: {type: reconstruct}   # every postblock chain starts with reconstruct
+    inverse_scaler:
+      type: bridgescaler_transform
+      args: {scaler_path: /path/to/scaler.json, method: inverse_transform}
 ```
 
 ## Trainer config

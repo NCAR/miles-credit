@@ -176,7 +176,10 @@ as a global map.
 
 `--denorm` converts outputs from normalised (σ) units to physical units by running the
 inverse scaler (and any `exp_transform`/`square_transform`) from your config's
-`postblocks.per_step` — e.g. Kelvin for temperature, Pascals for surface pressure.
+`postblocks.per_step` — e.g. Kelvin for temperature, Pascals for surface pressure. A config
+that normalizes with the `era5_normalizer` preblock is inverted from its `mean_path`/`std_path`
+files instead. Don't add an inverse scaler to `postblocks.per_step` only for plotting: that is
+also the training chain, and it changes what the loss scores.
 Without `--denorm` the colourbar is in standard-deviation units, which is useful for
 diagnosing normalisation issues but harder to interpret at a glance.
 

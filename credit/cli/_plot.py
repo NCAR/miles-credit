@@ -11,7 +11,7 @@ from credit.datasets.gen_2.channel_utils import resolve_num_levels
 logger = logging.getLogger(__name__)
 
 
-def _build_channel_map(conf):
+def _build_channel_map(conf: dict) -> dict:
     """Return a dict mapping variable name -> list of channel indices in the output tensor."""
     src = conf["data"]["source"]["ERA5"]
     n_levels = resolve_num_levels(src, conf)
@@ -37,16 +37,51 @@ def _build_channel_map(conf):
 # diagnostics are deliberately excluded: they need inputs a quick-look plot does not have.
 _DENORM_BLOCK_TYPES = frozenset({"reconstruct", "bridgescaler_transform", "exp_transform", "square_transform"})
 
+_NO_DENORM_ROUTE = (
+    "--denorm needs a way back to physical units, and this config has neither:\n"
+    "  - an inverse scaler in postblocks.per_step (after `reconstruct`), e.g.\n"
+    "      scaler:\n"
+    "        type: bridgescaler_transform\n"
+    "        args: {scaler_path: /path/to/scaler.json, variables: [], method: inverse_transform}\n"
+    "  - an `era5_normalizer` preblock (mean_path/std_path), which --denorm inverts directly.\n"
+    "postblocks.per_step is also the training chain: adding the scaler changes what the loss scores\n"
+    "(physical units with loss.type: base) and runs every step, so add it only if you want that.\n"
+    "Otherwise omit --denorm to plot normalised values."
+)
 
-def _denorm_block_confs(conf):
+
+def _find_era5_normalizer(conf: dict) -> dict | None:
+    """Return the ``args`` of the config's ``era5_normalizer`` preblock, or None if it has none."""
+    preblocks = conf.get("preblocks") or {}
+    for section in ("ic_only", "per_step"):
+        for block in (preblocks.get(section) or {}).values():
+            if isinstance(block, dict) and block.get("type") == "era5_normalizer":
+                return block.get("args") or {}
+    return None
+
+
+def _has_inverse_scaler(blocks: dict) -> bool:
+    return any(
+        b["type"] == "bridgescaler_transform"
+        and (b.get("args") or {}).get("method", "inverse_transform") == "inverse_transform"
+        for b in blocks.values()
+    )
+
+
+def _denorm_block_confs(conf: dict) -> dict:
     """Return the ``postblocks.per_step`` entries that map model output to physical units.
 
     Keeps only the prediction-side ``reconstruct`` / scaler / transform blocks. The target-twin
     chain (anything reading ``y`` or writing ``y_target_processed``) is dropped, because
     ``credit plot`` pushes the truth through the prediction chain itself.
 
+    A config with no inverse ``bridgescaler_transform`` but an ``era5_normalizer`` preblock gets
+    just a ``reconstruct`` block here (the configured one, or a default); ``_build_denorm_chain``
+    then appends the inverse mean/std step.
+
     Raises:
-        ValueError: if the config has no inverse ``bridgescaler_transform`` to denormalize with.
+        ValueError: if the config has neither an inverse ``bridgescaler_transform`` nor an
+            ``era5_normalizer`` preblock to denormalize with.
     """
     per_step = (conf.get("postblocks") or {}).get("per_step") or {}
     blocks = {}
@@ -60,34 +95,62 @@ def _denorm_block_confs(conf):
             continue  # target twin: reads the flat target `y`, not the prediction
         blocks[name] = block
 
-    has_inverse = any(
-        b["type"] == "bridgescaler_transform"
-        and (b.get("args") or {}).get("method", "inverse_transform") == "inverse_transform"
-        for b in blocks.values()
-    )
-    if not has_inverse:
-        raise ValueError(
-            "--denorm needs an inverse scaler in postblocks.per_step, e.g.\n"
-            "  scaler:\n"
-            "    type: bridgescaler_transform\n"
-            "    args: {scaler_path: /path/to/scaler.json, variables: [], method: inverse_transform}\n"
-            "Add it (after `reconstruct`), or omit --denorm to plot normalised values."
-        )
-    return blocks
+    if _has_inverse_scaler(blocks):
+        return blocks
+    if _find_era5_normalizer(conf) is not None:
+        reconstruct = {name: b for name, b in blocks.items() if b["type"] == "reconstruct"}
+        return reconstruct or {"reconstruct": {"type": "reconstruct"}}
+    raise ValueError(_NO_DENORM_ROUTE)
 
 
-def _denormalize(chain, metadata, tensor):
-    """Run flat model-space ``tensor`` through ``chain``; return ``{var_key: (B, n_lev, n_time, H, W)}``."""
+class _InverseERA5Normalizer:
+    """Postblock-shaped step that undoes an ``era5_normalizer`` preblock on ``y_processed``."""
+
+    def __init__(self, normalizer):
+        self.normalizer = normalizer
+
+    def __call__(self, batch_dict: dict) -> dict:
+        for source in batch_dict["y_processed"].values():
+            for var_key in list(source):
+                source[var_key] = self.normalizer.denormalize_tensor(var_key, source[var_key])
+        return batch_dict
+
+
+def _build_denorm_chain(conf: dict) -> list:
+    """Build the ``--denorm`` chain: the blocks from ``_denorm_block_confs``, plus the inverse
+    mean/std step when the config normalizes with an ``era5_normalizer`` preblock.
+
+    Raises:
+        ValueError: as ``_denorm_block_confs``.
+    """
+    from credit.postblock import _build_postblock_section
+
+    block_confs = _denorm_block_confs(conf)
+    chain = list(_build_postblock_section(block_confs).values())
+    if not _has_inverse_scaler(block_confs):
+        from credit.preblock.norm import ERA5Normalizer
+
+        chain.append(_InverseERA5Normalizer(ERA5Normalizer(**_find_era5_normalizer(conf))))
+    return chain
+
+
+def _denormalize(chain, metadata: dict, tensor):
+    """Run flat model-space ``tensor`` through ``chain``; return ``{var_key: (B, n_lev, n_time, H, W)}``.
+
+    ``chain`` is an iterable of postblock callables (a list from ``_build_denorm_chain``, or an
+    ``nn.ModuleDict`` of postblocks).
+    """
     import torch
 
-    from credit.postblock import apply_postblocks
-
+    blocks = chain.values() if hasattr(chain, "values") else chain
+    batch_dict = {"y_pred": tensor, "metadata": metadata}
     with torch.no_grad():
-        out = apply_postblocks(chain, {"y_pred": tensor, "metadata": metadata})
-    return {var_key: t for source in out["y_processed"].values() for var_key, t in source.items()}
+        for block in blocks:
+            batch_dict = block(batch_dict)
+    return {var_key: t for source in batch_dict["y_processed"].values() for var_key, t in source.items()}
 
 
-def _resolve_field(field, var_keys):
+def _resolve_field(field: str, var_keys) -> str | None:
     """Match ``field`` to a variable key: the exact key first, else the short name (last path segment).
 
     Returns None if nothing matches.
@@ -131,14 +194,12 @@ def _plot(args) -> None:
     with open(args.config) as f:
         conf = yaml.safe_load(f)
 
-    from credit.postblock import _build_postblock_section
-
     denorm_chain = None
     if args.denorm:  # fail fast, before the slow model/data loading
         try:
-            denorm_chain = _build_postblock_section(_denorm_block_confs(conf))
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
+            denorm_chain = _build_denorm_chain(conf)
+        except (ValueError, OSError) as exc:  # OSError: missing/unreadable scaler or mean/std file
+            print(f"--denorm: {exc}" if isinstance(exc, OSError) else str(exc), file=sys.stderr)
             sys.exit(1)
 
     save_loc = os.path.expandvars(conf.get("save_loc", "."))
@@ -217,7 +278,7 @@ def _plot(args) -> None:
         pred_vars = _denormalize(denorm_chain, metadata, y_pred)
         true_vars = _denormalize(denorm_chain, metadata, y)
         unit_label = "physical units"
-        logger.info("Inverse-normalised outputs to physical units via postblocks.per_step")
+        logger.info("Inverse-normalised outputs to physical units")
 
         def _get_field(field):
             key = _resolve_field(field, pred_vars)  # may raise ValueError if the short name is ambiguous
