@@ -355,6 +355,12 @@ CAMulator with `tracer_fixer`, `global_mass_fixer`, `global_water_fixer`, and
 `global_energy_fixer` to conserve physical budgets across long climate rollouts
 (see [Postblocks](postblocks_gen2.md)).
 
+To reproduce the released Hugging Face CAMulator checkpoint
+([huggingface.co/willychap/camulator](https://huggingface.co/willychap/camulator)) in the gen2 trainer and
+`rollout_gen2`, use the [`camulator_gen2`](https://github.com/NCAR/miles-credit/tree/main/climate/camulator_gen2) package in `climate/camulator_gen2/`. It adds the
+HF-specific tracer fixer, water penalty, loss and layer freezing as custom objects, and ships
+`configs/camulator_hf.yml`; see its README for the HF-to-gen2 mapping and how to compare runs.
+
 ---
 
 ## Swin Transformer

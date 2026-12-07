@@ -4,11 +4,13 @@ Every test builds a config dict in memory and runs the checks against it — no
 data files, no network, no GPU.  The baseline config below is deliberately
 clean, so each test can introduce exactly one defect and assert that it is
 found (and, just as importantly, that a clean config stays silent).
+The exception is the final section, which checks the shipped example YAMLs.
 """
 
 import argparse
 import copy
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -1205,3 +1207,28 @@ def test_unknown_cluster_still_reports_memory(tmp_path):
     assert "on Casper" in finding.message and "on Derecho" in finding.message
     (finding,) = _mem_findings(_big_conf(tmp_path, 0.01, queue="gpudev", mem="100GB"))  # both clusters
     assert "was not compared" in finding.message
+
+
+# ===========================================================================
+# Shipped example configs
+# ===========================================================================
+
+_EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "config" / "gen_2" / "examples"
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "weatherbench2_era5_wxformer.yml",
+        "weatherbench2_era5_wxformer_tiny.yml",
+    ],
+)
+def test_example_config_has_no_errors(example):
+    """Example configs the docs point users at must pass ``credit check``.
+
+    Warnings are allowed: off-cluster, the /glade save_loc and scaler paths don't exist.
+    """
+    with open(_EXAMPLES_DIR / example) as f:
+        conf = yaml.safe_load(f)
+    rep = _run(conf)
+    assert _wheres(rep) == set(), _text(rep)
