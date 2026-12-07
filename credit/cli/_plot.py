@@ -6,31 +6,7 @@ import sys
 
 import yaml
 
-from credit.datasets.gen_2.channel_utils import resolve_num_levels
-
 logger = logging.getLogger(__name__)
-
-
-def _build_channel_map(conf: dict) -> dict:
-    """Return a dict mapping variable name -> list of channel indices in the output tensor."""
-    src = conf["data"]["source"]["ERA5"]
-    n_levels = resolve_num_levels(src, conf)
-    v = src["variables"]
-    prog = v.get("prognostic") or {}
-    diag = v.get("diagnostic") or {}
-
-    channel_map = {}
-    idx = 0
-    for vn in prog.get("vars_3D", []):
-        channel_map[vn] = list(range(idx, idx + n_levels))
-        idx += n_levels
-    for vn in prog.get("vars_2D", []):
-        channel_map[vn] = [idx]
-        idx += 1
-    for vn in diag.get("vars_2D", []):
-        channel_map[vn] = [idx]
-        idx += 1
-    return channel_map
 
 
 # Postblocks that turn flat model output into physical-unit variables.  Physics fixers and
@@ -68,6 +44,26 @@ def _has_inverse_scaler(blocks: dict) -> bool:
     )
 
 
+def _prediction_side_blocks(conf: dict) -> dict:
+    """Return the ``postblocks.per_step`` reconstruct / scaler / transform blocks on the prediction side.
+
+    The target-twin chain (anything reading ``y`` or writing ``y_target_processed``) is dropped,
+    because ``credit plot`` pushes the truth through the prediction chain itself.
+    """
+    per_step = (conf.get("postblocks") or {}).get("per_step") or {}
+    blocks = {}
+    for name, block in per_step.items():
+        if not isinstance(block, dict) or block.get("type") not in _DENORM_BLOCK_TYPES:
+            continue
+        args = block.get("args") or {}
+        if (args.get("out_key") or args.get("key") or "y_processed") != "y_processed":
+            continue  # target twin: writes y_target_processed, not y_processed
+        if block["type"] == "reconstruct" and args.get("in_key", "y_pred") != "y_pred":
+            continue  # target twin: reads the flat target `y`, not the prediction
+        blocks[name] = block
+    return blocks
+
+
 def _denorm_block_confs(conf: dict) -> dict:
     """Return the ``postblocks.per_step`` entries that map model output to physical units.
 
@@ -83,24 +79,23 @@ def _denorm_block_confs(conf: dict) -> dict:
         ValueError: if the config has neither an inverse ``bridgescaler_transform`` nor an
             ``era5_normalizer`` preblock to denormalize with.
     """
-    per_step = (conf.get("postblocks") or {}).get("per_step") or {}
-    blocks = {}
-    for name, block in per_step.items():
-        if not isinstance(block, dict) or block.get("type") not in _DENORM_BLOCK_TYPES:
-            continue
-        args = block.get("args") or {}
-        if (args.get("out_key") or args.get("key") or "y_processed") != "y_processed":
-            continue  # target twin: writes y_target_processed, not y_processed
-        if block["type"] == "reconstruct" and args.get("in_key", "y_pred") != "y_pred":
-            continue  # target twin: reads the flat target `y`, not the prediction
-        blocks[name] = block
-
+    blocks = _prediction_side_blocks(conf)
     if _has_inverse_scaler(blocks):
         return blocks
     if _find_era5_normalizer(conf) is not None:
-        reconstruct = {name: b for name, b in blocks.items() if b["type"] == "reconstruct"}
-        return reconstruct or {"reconstruct": {"type": "reconstruct"}}
+        return _reconstruct_block_confs(conf)
     raise ValueError(_NO_DENORM_ROUTE)
+
+
+def _reconstruct_block_confs(conf: dict) -> dict:
+    """Return just the prediction-side ``reconstruct`` block (the configured one, or a default).
+
+    This splits the flat model output into ``{source: {var_key: tensor}}`` using the batch metadata,
+    without any unit conversion: the plain (normalised) plot path and the ``era5_normalizer``
+    ``--denorm`` route both start from it.
+    """
+    reconstruct = {name: b for name, b in _prediction_side_blocks(conf).items() if b["type"] == "reconstruct"}
+    return reconstruct or {"reconstruct": {"type": "reconstruct"}}
 
 
 class _InverseERA5Normalizer:
@@ -267,40 +262,26 @@ def _plot(args) -> None:
     with torch.no_grad():
         y_pred = model(x)
 
-    def _squeeze(t):
-        t = t.squeeze(0).cpu().float()
-        if t.ndim == 4:
-            t = t[:, 0]
-        return t
-
+    # Both modes split the flat output into named variables with `reconstruct` (keyed by the batch
+    # metadata, so any data source works); --denorm then also converts to physical units.
     if args.denorm:
-        metadata = _batch["metadata"]
-        pred_vars = _denormalize(denorm_chain, metadata, y_pred)
-        true_vars = _denormalize(denorm_chain, metadata, y)
-        unit_label = "physical units"
-        logger.info("Inverse-normalised outputs to physical units")
-
-        def _get_field(field):
-            key = _resolve_field(field, pred_vars)  # may raise ValueError if the short name is ambiguous
-            if key is None:
-                return None
-            # (B, n_levels, n_time, H, W) -> (n_levels, H, W) for the first sample and time step
-            return true_vars[key][0, :, 0].cpu().float().numpy(), pred_vars[key][0, :, 0].cpu().float().numpy()
-
-        available_fields = sorted({k.split("/")[-1] for k in pred_vars})
+        chain, unit_label = denorm_chain, "physical units"
     else:
-        y_true_np = _squeeze(y).numpy()
-        y_pred_np = _squeeze(y_pred).numpy()
-        unit_label = "normalised"
-        channel_map = _build_channel_map(conf)
+        from credit.postblock import _build_postblock_section
 
-        def _get_field(field):
-            if field not in channel_map:
-                return None
-            chans = channel_map[field]
-            return y_true_np[chans], y_pred_np[chans]
+        chain, unit_label = _build_postblock_section(_reconstruct_block_confs(conf)), "normalised"
+    metadata = _batch["metadata"]
+    pred_vars = _denormalize(chain, metadata, y_pred)
+    true_vars = _denormalize(chain, metadata, y)
+    logger.info("Plotting model output in %s", unit_label)
+    available_fields = sorted({k.split("/")[-1] for k in pred_vars})
 
-        available_fields = sorted(channel_map.keys())
+    def _get_field(field):
+        key = _resolve_field(field, pred_vars)  # may raise ValueError if the short name is ambiguous
+        if key is None:
+            return None
+        # (B, n_levels, n_time, H, W) -> (n_levels, H, W) for the first sample and time step
+        return true_vars[key][0, :, 0].cpu().float().numpy(), pred_vars[key][0, :, 0].cpu().float().numpy()
 
     for field in args.field:
         try:

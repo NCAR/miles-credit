@@ -185,7 +185,8 @@ diagnosing normalisation issues but harder to interpret at a glance.
 
 `--field` takes the variable names from your `data.source` config (so `2m_temperature`
 if that is what your config calls it), or the full key such as `ERA5/prognostic/2d/VAR_2T`.
-A name that is not found prints the list of available fields.
+This works for any data source, with or without `--denorm`. A name that is not found prints
+the list of available fields, and a short name shared by two sources asks for the full key.
 
 **What to look for:**
 

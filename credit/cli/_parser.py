@@ -359,7 +359,13 @@ def _build_parser() -> argparse.ArgumentParser:
         """),
     )
     p.add_argument("-c", "--config", required=True, metavar="CONFIG", help="Training config YAML")
-    p.add_argument("--field", nargs="+", required=True, metavar="VAR", help="Variable name(s) to plot")
+    p.add_argument(
+        "--field",
+        nargs="+",
+        required=True,
+        metavar="VAR",
+        help="Variable name(s) to plot: a data.source name, or a full key such as ERA5/prognostic/2d/VAR_2T",
+    )
     p.add_argument("--level", type=int, default=0, metavar="IDX", help="Level index for 3-D variables (default: 0)")
     p.add_argument(
         "--checkpoint", default=None, metavar="PATH", help="Checkpoint file (default: <save_loc>/checkpoint.pt)"

@@ -288,7 +288,7 @@ so adding an inverse scaler there changes what the loss scores (physical units w
 `loss.type: base`); don't add one just to plot.  Without `--denorm` the plot shows normalised
 values.  Each plot shows the first sample and its first output time step.  `--field` takes
 the variable names from your `data.source` config, or a full key such as
-`ERA5/prognostic/2d/VAR_2T`.
+`ERA5/prognostic/2d/VAR_2T`, for any data source and with or without `--denorm`.
 
 **When to use it:** to eyeball whether the model is producing realistic
 weather patterns after a few epochs of training.

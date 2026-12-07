@@ -1,4 +1,4 @@
-"""Tests for credit plot: _build_channel_map, the --denorm paths (inverse scaler or era5_normalizer), and _plot.
+"""Tests for credit plot: the reconstruct-based field lookup, the --denorm paths (inverse scaler or era5_normalizer), and _plot.
 
 All tests run on CPU with no real data files; the bridgescaler and mean/std files are synthesized in tmp_path.
 """
@@ -35,63 +35,6 @@ def _make_conf(vars_3d=None, vars_2d=None, diag_2d=None, n_levels=3):
             },
         },
     }
-
-
-# ---------------------------------------------------------------------------
-# _build_channel_map
-# ---------------------------------------------------------------------------
-
-
-class TestBuildChannelMap:
-    def test_only_2d_variables(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf(vars_2d=["SP", "VAR_2T"], n_levels=3)
-        cm = _build_channel_map(conf)
-        assert cm == {"SP": [0], "VAR_2T": [1]}
-
-    def test_only_3d_variables(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf(vars_3d=["U", "V"], n_levels=4)
-        cm = _build_channel_map(conf)
-        # U occupies indices 0-3, V occupies 4-7
-        assert cm["U"] == [0, 1, 2, 3]
-        assert cm["V"] == [4, 5, 6, 7]
-
-    def test_3d_then_2d_ordering(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf(vars_3d=["T"], vars_2d=["SP"], n_levels=2)
-        cm = _build_channel_map(conf)
-        # T: channels 0-1, SP: channel 2
-        assert cm["T"] == [0, 1]
-        assert cm["SP"] == [2]
-
-    def test_diagnostic_appended_after_prognostic(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf(vars_3d=["T"], vars_2d=["SP"], diag_2d=["precip"], n_levels=2)
-        cm = _build_channel_map(conf)
-        assert cm["T"] == [0, 1]
-        assert cm["SP"] == [2]
-        assert cm["precip"] == [3]
-
-    def test_total_channel_count(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf(vars_3d=["U", "V"], vars_2d=["SP", "VAR_2T"], diag_2d=["precip", "evap"], n_levels=5)
-        cm = _build_channel_map(conf)
-        all_channels = sorted(c for chans in cm.values() for c in chans)
-        # 2 × 5 = 10 for 3D, 2 × 1 = 2 for prog 2D, 2 × 1 = 2 diag → 14 total
-        assert all_channels == list(range(14))
-
-    def test_empty_config(self):
-        from credit.cli import _build_channel_map
-
-        conf = _make_conf()
-        cm = _build_channel_map(conf)
-        assert cm == {}
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +371,29 @@ class TestPlotEndToEnd:
     def test_normalised(self, plot_env):
         assert _run_plot(plot_env, {}, ["T", "SP"], denorm=False, level=2) == ["SP_lev00.png", "T_lev02.png"]
 
+    def test_normalised_values_are_not_converted(self, plot_env, monkeypatch):
+        plot_mod = _plot_module()
+        seen = []
+        real = plot_mod._denormalize
+
+        def _spy(chain, metadata, tensor):
+            seen.append(real(chain, metadata, tensor))
+            return seen[-1]
+
+        monkeypatch.setattr(plot_mod, "_denormalize", _spy)
+        # an inverse scaler in the config must not be applied without --denorm
+        _run_plot(plot_env, _denorm_conf(_make_scaler(plot_env)), ["SP"], denorm=False)
+        pred, truth = seen
+        assert torch.all(pred[SP_KEY] == 1.0) and torch.all(truth[SP_KEY] == 0.0)
+
+    def test_normalised_works_for_any_source_and_full_keys(self, plot_env):
+        """The plain path used to read data.source.ERA5 and accept only short names."""
+        conf = {"data": {"source": {"HRRR": {"variables": {}}}}}
+        assert _run_plot(plot_env, conf, [SP_KEY, "T"], denorm=False) == [
+            "ERA5_prognostic_2d_SP_lev00.png",
+            "T_lev00.png",
+        ]
+
     def test_denorm_with_inverse_scaler(self, plot_env, monkeypatch):
         plot_mod = _plot_module()
 
@@ -460,7 +426,8 @@ class TestPlotEndToEnd:
         assert _run_plot(plot_env, conf, ["NOPE", "SP"], denorm=denorm) == ["SP_lev00.png"]
         assert "Field 'NOPE' not found. Available: SP, T" in capsys.readouterr().err
 
-    def test_ambiguous_field_is_reported(self, plot_env, monkeypatch, capsys):
+    @pytest.mark.parametrize("denorm", [False, True])
+    def test_ambiguous_field_is_reported(self, plot_env, monkeypatch, capsys, denorm):
         plot_mod = _plot_module()
 
         other = "OTHER/prognostic/2d/SP"
@@ -471,7 +438,8 @@ class TestPlotEndToEnd:
             return {**out, other: out[SP_KEY]}
 
         monkeypatch.setattr(plot_mod, "_denormalize", _two_sources)
-        assert _run_plot(plot_env, _normalizer_conf(plot_env), ["SP", "T"], denorm=True) == ["T_lev00.png"]
+        conf = _normalizer_conf(plot_env) if denorm else {}
+        assert _run_plot(plot_env, conf, ["SP", "T"], denorm=denorm) == ["T_lev00.png"]
         err = capsys.readouterr().err
         assert "ambiguous" in err and other in err and SP_KEY in err
 

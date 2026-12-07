@@ -586,39 +586,6 @@ class TestSchedulerIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Channel map
-# ---------------------------------------------------------------------------
-
-
-class TestChannelAlignment:
-    """_build_channel_map must lay out the output channels contiguously."""
-
-    def _conf(self, vars_3d, vars_2d, diag_2d, n_levels=5):
-        return {
-            "data": {
-                "source": {
-                    "ERA5": {
-                        "level_coord": "level",
-                        "levels": list(range(n_levels)),
-                        "variables": {
-                            "prognostic": {"vars_3D": vars_3d, "vars_2D": vars_2d},
-                            "diagnostic": {"vars_2D": diag_2d},
-                        },
-                    }
-                },
-            },
-        }
-
-    def test_channel_indices_are_contiguous(self):
-        from credit.cli import _build_channel_map
-
-        conf = self._conf(["U", "V", "T"], ["SP", "VAR_2T"], ["precip"], n_levels=3)
-        cm = _build_channel_map(conf)
-        all_idx = sorted(c for chans in cm.values() for c in chans)
-        assert all_idx == list(range(len(all_idx))), "Channel indices must be contiguous 0..N-1"
-
-
-# ---------------------------------------------------------------------------
 # credit init template existence
 # ---------------------------------------------------------------------------
 
