@@ -75,7 +75,7 @@ def init_pred_truth():
 
     model = load_model(conf, load_weights=False)
     ckpt = torch.load(CHECKPOINT_FILE, map_location="cpu", weights_only=False)
-    model.load_state_dict(ckpt["model_state_dict"], strict=False)
+    model.load_state_dict(ckpt["model_state_dict"], strict=True)
     model.eval()
 
     dataset = MultiSourceDataset({**conf["data"], **conf["validation_data"]}, return_target=True)
@@ -110,6 +110,8 @@ def init_pred_truth():
                 out[name] = da
         return xr.Dataset(out)
 
+    # x also has forcing/static channels (tisr, geopotential_at_surface, land_sea_mask), but concat puts
+    # prognostic channels first, in the same order as chmap; so init holds the true initial conditions.
     init = _flatten_levels(to_ds(batch["x"]))
     pred = _flatten_levels(to_ds(y_pred))
     truth = _flatten_levels(to_ds(batch["y"]))

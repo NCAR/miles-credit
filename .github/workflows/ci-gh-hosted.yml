@@ -54,6 +54,11 @@ jobs:
           mkdir -p "$CREDIT_CI_DIR"
 
       # Each step is a fresh shell, so the venv has to be activated again every time.
+      - name: Check config
+        run: |
+          source py313-credit/bin/activate
+          credit check -c tests/CI_GH_HOSTED/tiny_w2.yml
+
       - name: Preprocess (fit scalers)
         run: |
           source py313-credit/bin/activate
