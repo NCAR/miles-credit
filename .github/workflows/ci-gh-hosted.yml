@@ -24,7 +24,9 @@ jobs:
     strategy:
       fail-fast: false  # one OS failing shouldn't cancel the other
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Originally tried macos-latest too, but it was the longest job in the CI (~20 mins).
+        # Consider restoring it for completeness, if another CI job starts exceeding 20 mins.
+        os: [ubuntu-latest]
 
     steps:
       - name: Checkout code
