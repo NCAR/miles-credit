@@ -170,6 +170,15 @@ def test_unknown_model_type_suggests_nearest(conf):
     assert "wxformer" in _text(rep)
 
 
+def test_model_moved_to_credit_zoo_points_at_custom_objects(conf):
+    conf["model"]["type"] = "unet"
+    rep = _run(conf)
+    assert "model.type" in _wheres(rep)
+    text = _text(rep)
+    assert "credit-zoo" in text
+    assert "module_path: credit_zoo.models.unet.unet" in text
+
+
 def test_unknown_dataset_type_suggests_nearest(conf):
     conf["data"]["source"]["ERA5"]["dataset_type"] = "arco_era"
     rep = _run(conf)
@@ -695,6 +704,39 @@ def test_misspelled_scheduler_arg(conf):
     rep = _run(conf)
     assert "trainer.scheduler" in _wheres(rep)
     assert "warmup_stpes" in _text(rep)
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ({}, None),
+        ({"decay": "linear"}, None),
+        ({"warmup_steps": 50}, "warmup_steps <= decay_start"),
+        ({"decay": "cosine"}, "decay must be one of"),
+    ],
+)
+def test_warmup_stable_decay_scheduler(conf, args, message):
+    conf["trainer"]["scheduler"] = {
+        "scheduler_type": "warmup-stable-decay",
+        "warmup_steps": 10,
+        "decay_start": 40,
+        "total_steps": 50,
+        "min_lr": 1.0e-5,
+        **args,
+    }
+    rep = _run(conf)
+    if message is None:
+        assert not any(w.startswith("trainer.scheduler") for w in _wheres(rep))
+    else:
+        assert "trainer.scheduler" in _wheres(rep)
+        assert message in _text(rep)
+
+
+def test_scheduler_missing_required_argument(conf):
+    conf["trainer"]["scheduler"] = {"scheduler_type": "warmup-stable-decay", "warmup_steps": 10, "decay_start": 40}
+    rep = _run(conf)
+    assert "trainer.scheduler" in _wheres(rep)
+    assert "total_steps" in _text(rep)
 
 
 def test_num_epoch_exceeding_epochs_warns(conf):
