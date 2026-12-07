@@ -831,12 +831,13 @@ def _model_type() -> str:
     return value
 
 
-def _parallelism_data() -> str:
+def _parallelism_data(total_gpus: int = 1) -> str:
     if sys.platform == "darwin":
         return "none"
-    value = _prompt("Data parallelism (ddp, fsdp2, or none)", "ddp").lower()
+    default = "none" if total_gpus <= 1 else "ddp"
+    value = _prompt("Data parallelism (ddp, fsdp2, or none)", default).lower()
     while value not in {"ddp", "fsdp2", "none"}:
-        value = _prompt("Choose ddp, fsdp2, or none", "ddp").lower()
+        value = _prompt("Choose ddp, fsdp2, or none", default).lower()
     return value
 
 
@@ -948,12 +949,13 @@ def _collect_state(args: object, system_info: dict) -> tuple[str, dict]:
     model_type = _model_type()
     batch_size = _prompt_int("Batch size", 4)
     batches_per_epoch = _prompt_int("Batches per epoch", 5)
-    parallelism_data = _parallelism_data()
-    nodes = gpus = 1
+    nodes, gpus = 1, max(1, system_info["gpu_count"])
     pbs = None
     if system_info["system"] != "local":
         nodes = _prompt_int("PBS/SLURM nodes", 1)
         gpus = _prompt_int("GPUs per node", 4)
+    parallelism_data = _parallelism_data(nodes * gpus)
+    if system_info["system"] != "local":
         pbs = _pbs_config(system_info["system"], experiment, nodes, gpus)
     state = {
         "system": system_info["system"],
@@ -993,10 +995,11 @@ def _repair_state(state: dict) -> None:
     state["start"], state["end"], state["timestep"], state["valid_start"], state["valid_end"] = _date_range(preset)
     state["vars_3D"] = _prompt_list("Prognostic 3D variables", preset["vars_3D"])
     state["vars_2D"] = _prompt_list("Prognostic 2D variables", preset["vars_2D"])
-    state["parallelism_data"] = _parallelism_data()
     if state["system"] != "local":
         state["nodes"] = _prompt_int("PBS/SLURM nodes", state["nodes"])
         state["gpus"] = _prompt_int("GPUs per node", state["gpus"])
+    state["parallelism_data"] = _parallelism_data(state["nodes"] * state["gpus"])
+    if state["system"] != "local":
         state["pbs"] = _pbs_config(state["system"], state["experiment"], state["nodes"], state["gpus"])
 
 
