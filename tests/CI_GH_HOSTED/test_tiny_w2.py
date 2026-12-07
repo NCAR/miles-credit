@@ -16,6 +16,7 @@ from torch.utils.data import default_collate
 
 from credit.cli._plot import _build_channel_map
 from credit.datasets import MultiSourceDataset
+from credit.datasets.gen_2.grid_utils import GridSchema
 from credit.models import load_model
 from credit.preblock import apply_preblocks, build_preblocks
 
@@ -24,6 +25,7 @@ CONFIG_FILE = os.path.join(os.path.dirname(__file__), "tiny_w2.yml")
 CREDIT_CI_DIR = os.environ["CREDIT_CI_DIR"]
 CHECKPOINT_FILE = os.path.join(CREDIT_CI_DIR, "tiny_w2/checkpoint.pt")
 TRAINING_LOG_FILE = os.path.join(CREDIT_CI_DIR, "tiny_w2/training_log.csv")
+GRID_SCHEMA_FILE = os.path.join(CREDIT_CI_DIR, "tiny_w2/ERA5_grid_schema.nc")
 
 
 def test_tiny_w2_artifacts_exist():
@@ -31,6 +33,7 @@ def test_tiny_w2_artifacts_exist():
     assert os.path.exists(CREDIT_CI_DIR)
     assert os.path.exists(CHECKPOINT_FILE)
     assert os.path.exists(TRAINING_LOG_FILE)
+    assert os.path.exists(GRID_SCHEMA_FILE)
 
 
 def test_training_log_looks_healthy():
@@ -83,20 +86,18 @@ def init_pred_truth():
 
     chmap = _build_channel_map(conf)
     levels = conf["data"]["source"]["ERA5"]["levels"]
+    grid = GridSchema.load(GRID_SCHEMA_FILE)
 
     def to_ds(t):
         a = t.squeeze(0)
         if a.ndim == 4:  # (C, time, H, W) -> (C, H, W)
             a = a[:, 0]
         a = a.cpu().numpy()
-        H, W = a.shape[-2:]
-        lats = np.linspace(90, -90, H)  # still worth checking against ERA5_grid_schema.nc
-        lons = np.linspace(0, 360, W, endpoint=False)
         data = {
             name: (("level", "lat", "lon"), a[ch]) if len(ch) > 1 else (("lat", "lon"), a[ch[0]])
             for name, ch in chmap.items()
         }
-        return xr.Dataset(data, coords={"level": levels, "lat": lats, "lon": lons})
+        return xr.Dataset(data, coords={"level": levels, "lat": grid.lat, "lon": grid.lon})
 
     def _flatten_levels(ds):
         """flatten levels from ds into separate variables as {name}_{lev}."""
