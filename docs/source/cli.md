@@ -115,15 +115,18 @@ without import or shape errors.
 credit preprocess -c my_run.yml
 ```
 
-Reads your training data and fits a BridgeScaler (standard scaler) JSON file
-that the preblocks, loss, and metrics all reference.  This must run once before
-training; the scaler file is written to `{save_loc}/standard_scaler.json`.
+Reads your training data and fits a BridgeScaler (a standard scaler by default)
+JSON file that the preblocks, loss, and metrics all reference.  This must run
+once before training; the scaler file is written to the `scaler_path` of each
+`bridgescaler_transform` preblock (`credit begin` sets it to
+`{save_loc}/standard_scaler.json`).
 
 Your config is also saved as `{save_loc}/model.yml` (with its change history tracked by git; see
 [Config history in `save_loc`](Training.md)). Git must be installed.
 
-**When to use it:** once, after `credit begin` and before `credit train`.  If
-you change your variable list or level selection, re-run it.
+**When to use it:** once, after `credit begin` and before `credit train`.  Re-run
+it if you change the variables, levels, training date range, or any preblock
+that runs before the scaler.
 
 ---
 
@@ -147,12 +150,27 @@ use `credit submit --mode train` instead so the job goes through the scheduler.
 
 ```bash
 credit rollout -c my_run.yml
-credit rollout -c my_run.yml --ensemble-size 10
+credit rollout -c my_run.yml --init-time 2020-06-01T00 --save-dir /scratch/$USER/fcst
 ```
 
 Runs autoregressive forecasts from a trained checkpoint and saves the output
 to NetCDF or Zarr.  The `inference:` section of your config controls the
 forecast length, init times, output format, and variable selection.
+
+These flags override the config for a single run:
+
+| Flag | Overrides | Notes |
+|---|---|---|
+| `--run-mode {batch,single}` | `inference.run_mode` | |
+| `--init-time ISO8601` | `inference.single_forecast.start_datetime` | Implies `--run-mode single`; an error with `--run-mode batch` |
+| `--save-dir DIR` | `inference.save_forecast` | |
+| `-m, --mode {none,ddp,fsdp}` | `inference.mode` | Distributed backend; use `none` to run without `torchrun` |
+
+`--init-time` takes a naive UTC time in ISO 8601 (`2020-06-01T00`, `2020-06-01 06:00`). A `Z` or
+`+00:00` suffix is accepted; other offsets are rejected. Invalid times fail before any model loads.
+`-m/--mode` (distributed backend), `--run-mode` (batch vs single forecasts) and
+`credit submit --mode` (job type) are unrelated settings. Ensemble rollout (`--ensemble-size`)
+is not yet supported for gen2.
 
 **When to use it:** after training is complete and you want forecast fields for
 evaluation or downstream analysis.
@@ -203,6 +221,14 @@ generated `torchrun` line; `credit rollout-ensemble` accepts the same flag.
 `mem: auto` in the `pbs:` block (or `--mem auto`) sizes the memory request of train and
 preprocess jobs from the config, never below the site default and capped at one node.
 See [Memory requests](Training.md#memory-requests-mem-auto).
+
+**Relative paths** in `save_loc`, `scaler_path`, and `inference.save_forecast` /
+`predict.save_forecast` resolve against the directory containing the config file, not
+the current directory.  This applies to `credit submit` and to `credit train` /
+`preprocess` / `rollout` / `realtime`; `credit check` warns about each one.  The job
+runs from a copy of the config with these paths made absolute, written to
+`<save_loc>/job_configs/` when you submit, so later edits to your config do not affect
+queued jobs.
 
 `credit submit` charges the first account it finds, in this order:
 

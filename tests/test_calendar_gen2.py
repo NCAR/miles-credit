@@ -462,12 +462,12 @@ class TestMultiSourceCalendar:
 
 class TestBatchInitTimes:
     def test_standard_unchanged(self):
-        conf = {"first_init_date": "2000-02-27", "last_init_date": "2000-03-02", "init_interval": "1d"}
+        conf = {"first_init_date": "2000-02-27", "last_init_date": "2000-03-02", "init_interval": "1D"}
         inits = batch_init_times(conf)
-        assert inits == [pd.Timestamp("2000-02-27") + i * pd.Timedelta("1d") for i in range(5)]
+        assert inits == [pd.Timestamp("2000-02-27") + i * pd.Timedelta("1D") for i in range(5)]
 
     def test_noleap_schedule_skips_feb29(self):
-        conf = {"first_init_date": "2000-02-27", "last_init_date": "2000-03-02", "init_interval": "1d"}
+        conf = {"first_init_date": "2000-02-27", "last_init_date": "2000-03-02", "init_interval": "1D"}
         inits = batch_init_times(conf, calendar="noleap")
         assert all(isinstance(t, cftime.datetime) for t in inits)
         assert not any(t.month == 2 and t.day == 29 for t in inits)

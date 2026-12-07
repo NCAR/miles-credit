@@ -249,6 +249,13 @@ trainer:
   type: MyTrainer
 ```
 
+## A real-world example
+
+[`climate/camulator_gen2`](https://github.com/NCAR/miles-credit/tree/main/climate/camulator_gen2) is a separately installable package of custom objects (a model, two
+postblocks and a loss) that reproduces the Hugging Face CAMulator training setup in the gen2 pipeline
+without changing CREDIT. Its `configs/camulator_hf.yml` shows the `custom_objects:` block and how each
+object is referenced, and its tests show one way to check custom objects against a reference implementation.
+
 ## Full example — all seven types
 
 ```yaml
