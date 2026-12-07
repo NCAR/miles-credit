@@ -170,6 +170,7 @@ trainer:
     total_steps: 12
     min_lr: 1.0e-05
   thread_workers: 4
+  dataloader_timeout_s: 900   # default 300 can be too short when streaming from GCS.
   amp: false
 # ---- Inference and rollout ----
 inference:
