@@ -78,6 +78,12 @@ postblocks:
       type: "exp_transform"
       args:
         variables: *log_vars
+        # Physical-unit caps applied before the loss. In log space a prediction a few sigma out
+        # maps back to unphysical values (over 100 m of 6-hourly precipitation), which can
+        # dominate the physical-unit loss early in training.
+        max_value:
+          "WBERA5/diagnostic/2d/total_precipitation_6hr": 0.1   # m per 6 h
+          "WBERA5/prognostic/3d/specific_humidity": 0.05         # kg/kg
     reconstruct_target:
       type: "reconstruct"
       args:

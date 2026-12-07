@@ -84,6 +84,12 @@ postblocks:
       type: "exp_transform"
       args:
         variables: *log_vars
+        # Physical-unit caps applied before the loss. In log space a prediction a few sigma out
+        # maps back to unphysical values (over 100 m of 6-hourly precipitation), which can
+        # dominate the physical-unit loss early in training.
+        max_value:
+          "WBERA5/diagnostic/2d/total_precipitation_6hr": 0.1   # m per 6 h
+          "WBERA5/prognostic/3d/specific_humidity": 0.05         # kg/kg
     reconstruct_target:
       type: "reconstruct"
       args:
@@ -186,4 +192,23 @@ trainer:
   prefetch_factor: 2
 
 pbs:
+  # Casper
+  conda: "credit-casper"
+  # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
+  job_name: "credit_wb2"
   walltime: "01:00:00"
+  ngpus: 1
+  ncpus: 8
+  mem: "128GB"
+  queue: "casper"
+  gpu_type: "a100_80gb"
+
+  # Derecho (uncomment and comment out Casper block above to use)
+  # conda: "credit-derecho"
+  # project: YOUR_ACCOUNT
+  # job_name: "credit_wb2"
+  # walltime: "01:00:00"
+  # ngpus: 4
+  # ncpus: 64
+  # mem: "480GB"
+  # queue: "main"
