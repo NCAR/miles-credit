@@ -30,7 +30,7 @@ preblocks:
     log_transform:
       type: "log_transform"
       args:
-        variables:
+        variables: &log_vars
           - 'WBERA5/prognostic/3d/specific_humidity'
           - "WBERA5/prognostic/2d/surface_pressure"
           - "WBERA5/diagnostic/2d/total_precipitation_6hr"
@@ -52,18 +52,132 @@ preblocks:
       args:
         variables: []
         scaler_path: "/glade/derecho/scratch/$USER/CREDIT/weatherbench2/scaler.json"
-        scaler_type: "quantile"
+        scaler_type: "standard"
         scaler_params:
           channels_last: False
-          compression: 500
 
     vars_concat:
       type: "concat"
 
+# Undo the preblocks in reverse order (concat -> scaler -> log_transform) so the
+# loss and metrics see physical units. The *_target blocks apply the same chain to
+# the target y, producing the 'y_target_processed' twin the gen2 loss/metrics need.
+postblocks:
+  per_step:
+    reconstruct:
+      type: "reconstruct"
+      args:
+        detach: false
+    scaler:
+      type: "bridgescaler_transform"
+      args:
+        variables: []
+        scaler_path: "/glade/derecho/scratch/$USER/CREDIT/weatherbench2/scaler.json"
+        method: inverse_transform
+    exp_transform:
+      type: "exp_transform"
+      args:
+        variables: *log_vars
+        # Physical-unit caps applied before the loss. In log space a prediction a few sigma out
+        # maps back to unphysical values (over 100 m of 6-hourly precipitation), which can
+        # dominate the physical-unit loss early in training.
+        max_value:
+          "WBERA5/diagnostic/2d/total_precipitation_6hr": 0.1   # m per 6 h
+          "WBERA5/prognostic/3d/specific_humidity": 0.05         # kg/kg
+    reconstruct_target:
+      type: "reconstruct"
+      args:
+        in_key: 'y'
+        out_key: 'y_target_processed'
+    scaler_target:
+      type: "bridgescaler_transform"
+      args:
+        variables: []
+        scaler_path: "/glade/derecho/scratch/$USER/CREDIT/weatherbench2/scaler.json"
+        method: inverse_transform
+        key: 'y_target_processed'
+    exp_transform_target:
+      type: "exp_transform"
+      args:
+        variables: *log_vars
+        key: 'y_target_processed'
+
+model:
+  type: "wxformer"
+  frames: 1
+  image_height: 121        # latitude
+  image_width: 240         # longitude
+  levels: 2                # pressure levels [500, 850]
+  channels: 2              # 3D prognostic: temperature, specific_humidity
+  surface_channels: 2      # 2D prognostic: surface_pressure, 2m_temperature
+  input_only_channels: 3   # dynamic_forcing (1) + static (2)
+  output_only_channels: 1  # diagnostic: total_precipitation_6hr
+
+  patch_width: 1
+  patch_height: 1
+
+  dim: [32, 64, 128, 256]
+  depth: [2, 2, 2, 2]
+
+  # Padded grid: lat 121->128 (pad_lat [3,4]), lon 240->256 (pad_lon [8,8]).
+  # stride-2 x4 -> lat [64,32,16,8], lon [128,64,32,16]; all divisible by
+  # the global window sizes and local_window_size (4).
+  global_window_size: [8, 4, 2, 1]
+  local_window_size: 4
+  cross_embed_kernel_sizes:
+    - [4, 8, 16, 32]
+    - [2, 4]
+    - [2, 4]
+    - [2, 4]
+  cross_embed_strides: [2, 2, 2, 2]
+  attn_dropout: 0.
+  ff_dropout: 0.
+
+  interp: True
+  use_spectral_norm: True
+  upsample_with_ps: True
+
+  padding_conf:
+    activate: True
+    mode: earth
+    pad_lat: [3, 4]
+    pad_lon: [8, 8]
+
+loss:
+  type: base
+  args:
+    training_loss: "mse"
+    var_weighting: "inverse_variance"
+    scaler_path: "/glade/derecho/scratch/$USER/CREDIT/weatherbench2/scaler.json"
+    normalize_weights: true
+    use_latitude_weights: false
+
+metrics:
+  type: combined
+  args:
+    metrics:
+      rmse: {}
+      r2score: {}
+      bias: {}
+    var_weighting: "inverse_variance"
+    scaler_path: "/glade/derecho/scratch/$USER/CREDIT/weatherbench2/scaler.json"
+    normalize_weights: true
+
 trainer:
-  mode: none
+  type: gen2
+  parallelism:
+    data: none             # single device (laptop / 1 GPU); use ddp or fsdp2 for multi-GPU
+    tensor: 1
+    domain: 1
+  skip_validation: True    # no validation_data section in this example
+
+  learning_rate: 1.0e-03
+  weight_decay: 0
+  use_scheduler: False
+  amp: False
+
   train_batch_size: 2
-  batches_per_epoch: 3  # 0 means use all data
+  batches_per_epoch: 3     # 0 means use all data
   thread_workers: 4
   prefetch_factor: 2
 
@@ -71,7 +185,7 @@ pbs:
   # Casper
   conda: "credit-casper"
   # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
-  job_name: "credit_preprocess"
+  job_name: "credit_wb2_tiny"
   walltime: "04:00:00"
   ngpus: 1
   ncpus: 8
@@ -82,7 +196,7 @@ pbs:
   # Derecho (uncomment and comment out Casper block above to use)
   # conda: "credit-derecho"
   # project: YOUR_ACCOUNT
-  # job_name: "credit_preprocess"
+  # job_name: "credit_wb2_tiny"
   # walltime: "04:00:00"
   # ngpus: 4
   # ncpus: 64

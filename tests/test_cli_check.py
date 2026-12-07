@@ -4,11 +4,13 @@ Every test builds a config dict in memory and runs the checks against it — no
 data files, no network, no GPU.  The baseline config below is deliberately
 clean, so each test can introduce exactly one defect and assert that it is
 found (and, just as importantly, that a clean config stays silent).
+The exception is the final section, which checks the shipped example YAMLs.
 """
 
 import argparse
 import copy
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -166,6 +168,15 @@ def test_unknown_model_type_suggests_nearest(conf):
     rep = _run(conf)
     assert "model.type" in _wheres(rep)
     assert "wxformer" in _text(rep)
+
+
+def test_model_moved_to_credit_zoo_points_at_custom_objects(conf):
+    conf["model"]["type"] = "unet"
+    rep = _run(conf)
+    assert "model.type" in _wheres(rep)
+    text = _text(rep)
+    assert "credit-zoo" in text
+    assert "module_path: credit_zoo.models.unet.unet" in text
 
 
 def test_unknown_dataset_type_suggests_nearest(conf):
@@ -695,6 +706,39 @@ def test_misspelled_scheduler_arg(conf):
     assert "warmup_stpes" in _text(rep)
 
 
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ({}, None),
+        ({"decay": "linear"}, None),
+        ({"warmup_steps": 50}, "warmup_steps <= decay_start"),
+        ({"decay": "cosine"}, "decay must be one of"),
+    ],
+)
+def test_warmup_stable_decay_scheduler(conf, args, message):
+    conf["trainer"]["scheduler"] = {
+        "scheduler_type": "warmup-stable-decay",
+        "warmup_steps": 10,
+        "decay_start": 40,
+        "total_steps": 50,
+        "min_lr": 1.0e-5,
+        **args,
+    }
+    rep = _run(conf)
+    if message is None:
+        assert not any(w.startswith("trainer.scheduler") for w in _wheres(rep))
+    else:
+        assert "trainer.scheduler" in _wheres(rep)
+        assert message in _text(rep)
+
+
+def test_scheduler_missing_required_argument(conf):
+    conf["trainer"]["scheduler"] = {"scheduler_type": "warmup-stable-decay", "warmup_steps": 10, "decay_start": 40}
+    rep = _run(conf)
+    assert "trainer.scheduler" in _wheres(rep)
+    assert "total_steps" in _text(rep)
+
+
 def test_num_epoch_exceeding_epochs_warns(conf):
     conf["trainer"]["epochs"] = 2
     conf["trainer"]["num_epoch"] = 5
@@ -943,6 +987,57 @@ def test_no_pbs_block_notes_missing_account(conf, monkeypatch, env_account, expe
 
 
 # ===========================================================================
+# wxformer_simple: data-derived model shapes
+# ===========================================================================
+
+
+def _simple_conf(conf, **model):
+    conf["model"] = {"type": "wxformer_simple", "dim": 32, "depth": 1, **model}
+    return conf
+
+
+def test_wxformer_simple_without_channel_keys_is_clean(conf):
+    rep = _run(_simple_conf(conf))
+    assert _wheres(rep) == set(), _text(rep)
+    assert "model" not in _wheres(rep, "warning")
+    info = _text(rep, "info")
+    # T, Q x 2 levels + SP + tisr + lsm = 7 in; T, Q x 2 levels + SP + TP = 6 out
+    assert "7 input channel(s) x 1 frame(s) -> 6 output channel(s)" in info
+    assert "multiple of 64" in info
+    assert "dim 32/64/128/256" in info and "global windows 8/4/2/1" in info
+    assert "stage-0 kernels [4, 8, 16, 32]" in info
+
+
+def test_wxformer_simple_deep_builds_and_runs(conf):
+    rep = _run(_simple_conf(conf), deep=True)
+    assert "model" not in _wheres(rep), _text(rep)
+
+
+def test_wxformer_simple_warns_about_redundant_keys(conf):
+    rep = _run(_simple_conf(conf, image_height=721, image_width=1440))
+    assert "model" in _wheres(rep, "warning")
+    assert "image_height, image_width" in _text(rep, "warning")
+    assert "768x1472" in _text(rep, "info")
+
+
+def test_wxformer_simple_bad_architecture_is_an_error(conf):
+    rep = _run(_simple_conf(conf, global_window_size=6))
+    assert "model" in _wheres(rep)
+    assert "multiple of 8" in _text(rep)
+
+
+def test_wxformer_simple_per_stage_list_is_an_error(conf):
+    rep = _run(_simple_conf(conf, depth=[2, 2, 8, 2], cross_embed_strides=[2, 2, 2, 2]))
+    assert "model" in _wheres(rep)
+    assert "cross_embed_strides" in _text(rep)
+
+
+def test_wxformer_simple_unpaddable_grid_is_an_error(conf):
+    rep = _run(_simple_conf(conf, image_height=20, image_width=64))
+    assert "model.padding" in _wheres(rep)
+
+
+# ===========================================================================
 # Fitted scaler statistics
 # ===========================================================================
 
@@ -1168,3 +1263,28 @@ def test_unknown_cluster_still_reports_memory(tmp_path):
     assert "on Casper" in finding.message and "on Derecho" in finding.message
     (finding,) = _mem_findings(_big_conf(tmp_path, 0.01, queue="gpudev", mem="100GB"))  # both clusters
     assert "was not compared" in finding.message
+
+
+# ===========================================================================
+# Shipped example configs
+# ===========================================================================
+
+_EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "config" / "gen_2" / "examples"
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "weatherbench2_era5_wxformer.yml",
+        "weatherbench2_era5_wxformer_tiny.yml",
+    ],
+)
+def test_example_config_has_no_errors(example):
+    """Example configs the docs point users at must pass ``credit check``.
+
+    Warnings are allowed: off-cluster, the /glade save_loc and scaler paths don't exist.
+    """
+    with open(_EXAMPLES_DIR / example) as f:
+        conf = yaml.safe_load(f)
+    rep = _run(conf)
+    assert _wheres(rep) == set(), _text(rep)

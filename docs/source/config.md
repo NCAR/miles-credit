@@ -28,7 +28,7 @@ save_loc: '/path/to/workspace/'
 seed: 1000
 ```
 
-- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. 
+- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. In gen2, a relative `save_loc` resolves against the config file's directory (see [`credit submit`](cli.md)); gen1 resolves it against the current directory.
 
 - **`seed`**: Random seed for reproducibility. Changing this affects experiment results.  
 
@@ -903,6 +903,8 @@ post_conf:
 SKEBS introduces **stochastic perturbations** to correct **underdispersed forecasts** in weather models.  
 
 Based on [Berner, J., Shutts, G. J., Leutbecher, M., & Palmer, T. N. (2009). A spectral stochastic kinetic energy backscatter scheme and its impact on flow-dependent predictability in the ECMWF ensemble prediction system. Journal of the Atmospheric Sciences, 66(3), 603-626. ](https://journals.ametsoc.org/view/journals/atsc/66/3/2008jas2677.1.xml)
+
+SKEBS needs the optional `spectral` extra: `pip install "miles-credit[spectral]"`.
 
 - **`True`** → Enables **kinetic energy backscatter corrections** (experimental).  
 - **`False`** → Disables SKEBS.  
