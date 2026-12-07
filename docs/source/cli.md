@@ -271,12 +271,24 @@ version and want to bring it up to the current schema.
 
 ```bash
 credit plot -c my_run.yml --field VAR_2T --denorm
-credit plot -c my_run.yml --field U --level 5 --denorm
+credit plot -c my_run.yml --field temperature --level 5 --denorm
 ```
 
 Loads a checkpoint, runs one forward pass on a validation sample, and produces
 a 3-panel global map (truth | prediction | difference).  Runs on CPU — no GPU
 required.
+
+`--denorm` converts to physical units by running the prediction-side blocks of
+`postblocks.per_step` (`reconstruct`, the inverse `bridgescaler_transform`, and any
+`exp_transform`/`square_transform`); physics fixers and diagnostics are skipped.  A config
+that normalizes with the mean/std `era5_normalizer` preblock instead is inverted directly
+from its `mean_path`/`std_path` files.  With neither, `credit plot --denorm` exits with the
+fix and `credit check` reports it as INFO.  `postblocks.per_step` is also the training chain,
+so adding an inverse scaler there changes what the loss scores (physical units with
+`loss.type: base`); don't add one just to plot.  Without `--denorm` the plot shows normalised
+values.  Each plot shows the first sample and its first output time step.  `--field` takes
+the variable names from your `data.source` config, or a full key such as
+`ERA5/prognostic/2d/VAR_2T`, for any data source and with or without `--denorm`.
 
 **When to use it:** to eyeball whether the model is producing realistic
 weather patterns after a few epochs of training.
