@@ -238,13 +238,11 @@ class BridgeScalerTransform(BasePreblock):
             # the input is already scaled but the target still needs to be scaled.
             sub_batch = {dt: batch[dt] for dt in self.data_types if dt in batch}
             sub_batch, spatial_shapes = _flatten_spatial_tensors(sub_batch, self.spatial_variables)
-            sub_batch = _to_cpu_if_any_mps(sub_batch)
             scaled = scale_var_dict(sub_batch, self.scaler, self.method, self.variables)
             scaled = _unflatten_spatial_tensors(scaled, spatial_shapes)
             batch.update(scaled)  # write the scaled data types back into the full batch
             return batch
         batch, spatial_shapes = _flatten_spatial_tensors(batch, self.spatial_variables)
-        batch = _to_cpu_if_any_mps(batch)
         scaled = scale_var_dict(batch, self.scaler, self.method, self.variables)
         return _unflatten_spatial_tensors(scaled, spatial_shapes)
 
