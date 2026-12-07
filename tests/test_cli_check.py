@@ -697,6 +697,39 @@ def test_misspelled_scheduler_arg(conf):
     assert "warmup_stpes" in _text(rep)
 
 
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ({}, None),
+        ({"decay": "linear"}, None),
+        ({"warmup_steps": 50}, "warmup_steps <= decay_start"),
+        ({"decay": "cosine"}, "decay must be one of"),
+    ],
+)
+def test_warmup_stable_decay_scheduler(conf, args, message):
+    conf["trainer"]["scheduler"] = {
+        "scheduler_type": "warmup-stable-decay",
+        "warmup_steps": 10,
+        "decay_start": 40,
+        "total_steps": 50,
+        "min_lr": 1.0e-5,
+        **args,
+    }
+    rep = _run(conf)
+    if message is None:
+        assert not any(w.startswith("trainer.scheduler") for w in _wheres(rep))
+    else:
+        assert "trainer.scheduler" in _wheres(rep)
+        assert message in _text(rep)
+
+
+def test_scheduler_missing_required_argument(conf):
+    conf["trainer"]["scheduler"] = {"scheduler_type": "warmup-stable-decay", "warmup_steps": 10, "decay_start": 40}
+    rep = _run(conf)
+    assert "trainer.scheduler" in _wheres(rep)
+    assert "total_steps" in _text(rep)
+
+
 def test_num_epoch_exceeding_epochs_warns(conf):
     conf["trainer"]["epochs"] = 2
     conf["trainer"]["num_epoch"] = 5

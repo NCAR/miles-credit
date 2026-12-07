@@ -1112,6 +1112,7 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
             "cosine-annealing": ("torch.optim.lr_scheduler", "CosineAnnealingLR"),
             "cosine-annealing-restarts": ("credit.scheduler", "CosineAnnealingWarmupRestarts"),
             "linear-warmup-cosine": ("credit.scheduler", "LinearWarmupCosineScheduler"),
+            "warmup-stable-decay": ("credit.scheduler", "WarmupStableDecayScheduler"),
         }
         if stype not in builders:
             rep.error(
@@ -1133,6 +1134,16 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
                     f"'{stype}' does not accept {unknown}.",
                     fix=f"Accepted: {', '.join(p for p in _accepted_params(cls) if p != 'optimizer')}",
                 )
+            else:
+                # Build it on a throwaway optimizer so value errors (missing arguments, bad orderings or
+                # choices) are reported now rather than at job start.
+                import torch
+
+                dummy = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=1.0)
+                try:
+                    cls(dummy, **sched)
+                except (TypeError, ValueError, ZeroDivisionError) as exc:
+                    rep.error("trainer.scheduler", f"'{stype}' cannot be built from these arguments: {exc}")
 
     grad_max_norm = _get(conf, "trainer", "grad_max_norm", default=0.0)
     if grad_max_norm == "dynamic":
