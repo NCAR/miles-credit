@@ -4,12 +4,14 @@
 #   climate/aiwq/pbs/run_forecast.sh 2026-10-22             # released CAMulator (epoch 69)
 #   climate/aiwq/pbs/run_forecast.sh 2026-10-22 ep88        # the live pipeline's checkpoint
 #   DRY_RUN=1 climate/aiwq/pbs/run_forecast.sh 2026-10-22   # run the checks, print the qsub commands, submit nothing
+#   SUBMIT=1 AIWQ_MODEL=<model> climate/aiwq/pbs/run_forecast.sh 2026-12-10   # and send the products to AIWQ
 #
-# It checks the inputs, then submits three PBS jobs, each waiting for the one before to succeed:
+# It checks the inputs, then submits PBS jobs, each waiting for the one before to succeed:
 #   1. build_ics.pbs  the 31 GEFS initial conditions and the forcing (CPU, ~2 min)
 #   2. ensemble.pbs   341 members x 32 days, a job array with one GPU per task (~40 min on 8 V100s)
 #   3. products.pbs   weeks 3-4 quintile probabilities on the 1.5 degree grid (CPU, ~4 min)
-# Nothing is sent to AIWQ.
+#   4. submit.pbs     only with SUBMIT=1: sends the products to the AI Weather Quest (CPU, ~2 min)
+# Without SUBMIT=1 nothing is sent to AIWQ.
 #
 # Settings, as environment variables [default]:
 #   CONDA_ENV  env with credit, aiwq and camulator_gen2 [the active conda env]
@@ -24,6 +26,9 @@
 #   TAG        output sub-directory of the ensemble and products [{model}_tf32, or {model}_fp32 with TF32=off]
 #   CONFIG     model config [climate/aiwq/configs/aiwq_{model}.yml]
 #   WEEKS      product weeks ["3 4"]; "auto" makes the ones the thresholds file covers, warning about the rest
+#   SUBMIT     1 sends the products to AIWQ [0]. It checks first that AIWQ's window for the init is open (Thursday
+#              00 UTC to Sunday 23:59 UTC), that AIWQ_MODEL is registered and active for AIWQ_TEAM, and that
+#              AIWQ_TOKEN_FILE holds the team token and only you can read it. Those and SUBMIT_ENV: pbs/paths.sh.
 #   Input paths (QTOT_RANGE, GEFS_ROOT, LIVE_ROOT, CESM_TEMPLATE, STATICS, THRESHOLDS): see pbs/paths.sh.
 # The code that runs is the checkout holding this script, also when CONDA_ENV is someone else's env.
 
@@ -59,6 +64,7 @@ BATCH=${BATCH:-8}
 TAG=${TAG:-${MODEL}_$([ "$TF32" = on ] && echo tf32 || echo fp32)}
 CONFIG=${CONFIG:-climate/aiwq/configs/aiwq_${MODEL}.yml}
 DRY_RUN=${DRY_RUN:-0}
+SUBMIT=${SUBMIT:-0}
 PY=$CONDA_ENV/bin/python
 export PYTHONPATH="$CODE:$CODE/climate/aiwq:$CODE/climate/camulator_gen2${PYTHONPATH:+:$PYTHONPATH}"
 cd "$CODE"
@@ -68,11 +74,13 @@ echo "  code     $CODE (commit $(git rev-parse --short HEAD 2>/dev/null || echo 
 echo "  env      $CONDA_ENV"
 echo "  output   $W"
 echo "  PBS      queue $QUEUE, project $ACCOUNT, $NTASK x $GPU_TYPE"
+echo "  config   $CONFIG"
 
 # Checks: everything the jobs read, so a mistake shows up here instead of after a queue wait.
 case "$NTASK" in '' | *[!0-9]*) die "NTASK must be a number, not '$NTASK'" ;; esac
 [ "$NTASK" -ge 2 ] || die "NTASK must be at least 2 (a PBS job array needs two tasks)"
 case "$TF32" in on | off) ;; *) die "TF32 is on or off, not '$TF32'" ;; esac
+case "$SUBMIT" in 0 | 1) ;; *) die "SUBMIT is 0 or 1, not '$SUBMIT'" ;; esac
 [ -x "$PY" ] || die "no python in CONDA_ENV='$CONDA_ENV': activate your env first or set CONDA_ENV"
 "$PY" -c "import credit, aiwq, camulator_gen2" 2>/dev/null ||
     die "$CONDA_ENV cannot import credit, aiwq and camulator_gen2 (setup: climate/aiwq/README.md)"
@@ -146,10 +154,18 @@ grep -v '^WEEKS=' <<<"$CHECK" || true
 WEEKS=$(sed -n 's/^WEEKS=//p' <<<"$CHECK")
 echo "  weeks    $WEEKS"
 
+if [ "$SUBMIT" = 1 ]; then
+    [ -x "$SUBMIT_ENV/bin/python" ] || die "no python in SUBMIT_ENV='$SUBMIT_ENV'"
+    "$SUBMIT_ENV/bin/python" -m aiwq.submit check --init "$INIT" --team "$AIWQ_TEAM" --model "$AIWQ_MODEL" \
+        --token-file "$AIWQ_TOKEN_FILE" || die "not submitting; fix the above, or run without SUBMIT=1"
+else
+    echo "  AIWQ     not sent (SUBMIT=1 sends it)"
+fi
+
 VARS="CODE=$CODE,CONDA_ENV=$CONDA_ENV,W=$W,QTOT_RANGE=$QTOT_RANGE,GEFS_ROOT=$GEFS_ROOT,LIVE_ROOT=$LIVE_ROOT"
 VARS+=",CESM_TEMPLATE=$CESM_TEMPLATE,STATICS=$STATICS,THRESHOLDS=$THRESHOLDS,INIT=$INIT"
 for value in "$CODE" "$CONDA_ENV" "$W" "$QTOT_RANGE" "$GEFS_ROOT" "$LIVE_ROOT" "$CESM_TEMPLATE" "$STATICS" \
-    "$THRESHOLDS" "$TAG" "$CONFIG"; do
+    "$THRESHOLDS" "$TAG" "$CONFIG" "$AIWQ_TEAM" "$AIWQ_MODEL" "$AIWQ_TOKEN_FILE" "$SUBMIT_ENV"; do
     case "$value" in *,*) die "qsub -v cannot pass a value with a comma: $value" ;; esac
 done
 
@@ -189,6 +205,13 @@ J2=$(submit ENSEMBLE_JOB "${COMMON[@]}" -J "0-$((NTASK - 1))" \
 submitted+=("$J2")
 J3=$(submit PRODUCTS_JOB "${COMMON[@]}" -W "depend=afterok:$J2" -v "$VARS,TAG=$TAG,WEEKS=${WEEKS// /:}" \
     climate/aiwq/pbs/products.pbs)
+submitted+=("$J3")
+J4=
+if [ "$SUBMIT" = 1 ]; then
+    J4=$(submit SUBMIT_JOB "${COMMON[@]}" -W "depend=afterok:$J3" \
+        -v "$VARS,TAG=$TAG,WEEKS=${WEEKS// /:},AIWQ_TEAM=$AIWQ_TEAM,AIWQ_MODEL=$AIWQ_MODEL,AIWQ_TOKEN_FILE=$AIWQ_TOKEN_FILE,SUBMIT_ENV=$SUBMIT_ENV" \
+        climate/aiwq/pbs/submit.pbs)
+fi
 
 [ "$DRY_RUN" = 1 ] && exit 0
 cat <<EOF
@@ -197,7 +220,8 @@ Submitted (each job starts only if the one before it succeeds):
   $J1  initial conditions and forcing  (~2 min)
   $J2  ensemble on $NTASK x $GPU_TYPE  (~40 min on 8 V100s)
   $J3  products  (~4 min)
-Watch:     qstat -u $USER
+${J4:+  $J4  send to AIWQ as $AIWQ_TEAM/$AIWQ_MODEL  (~2 min)
+}Watch:     qstat -u $USER
 Logs:      $W/logs/
 Ensemble:  $W/ensembles/${DAY}_00/$TAG/
 Products:  $W/products/$DAY/$TAG/

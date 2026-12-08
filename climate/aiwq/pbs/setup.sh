@@ -1,4 +1,4 @@
-# Shared setup for the production jobs (build_ics.pbs, ensemble.pbs, products.pbs). Sourced, not run.
+# Shared setup for the production jobs (build_ics, ensemble, products and submit .pbs). Sourced, not run.
 # The caller sets INIT and CODE (the checkout to run) first. Paths and their overrides: pbs/paths.sh.
 
 source "$CODE/climate/aiwq/pbs/paths.sh"

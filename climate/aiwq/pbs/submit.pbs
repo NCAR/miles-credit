@@ -1,0 +1,21 @@
+#!/bin/bash -l
+# Send one init's AIWQ products to the AI Weather Quest. run_forecast.sh queues it after products.pbs when SUBMIT=1.
+#   qsub -v INIT=2026-12-10,TAG=ep69_tf32,AIWQ_MODEL=<registered model>[,CODE=<checkout>] climate/aiwq/pbs/submit.pbs
+# Reads $W/products/{YYYYmmdd}/{TAG}/, the team token from $AIWQ_TOKEN_FILE, and runs in $SUBMIT_ENV (the AIWQ upload
+# code needs ECMWF's sites-toolkit, which the main env lacks). Settings: pbs/paths.sh. Code: aiwq/submit.py.
+#PBS -N aiwq-submit
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=1:mem=8GB
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}" "${TAG:?pass -v TAG=<ensemble tag>}"
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+source "$CODE/climate/aiwq/pbs/setup.sh"
+conda activate "$SUBMIT_ENV"
+# shellcheck disable=SC2086  # WEEKS is a list
+python -m aiwq.submit send --init "$INIT" --products "$W/products/$DAY/$TAG" --weeks $WEEKS \
+    --team "$AIWQ_TEAM" --model "$AIWQ_MODEL" --token-file "$AIWQ_TOKEN_FILE"

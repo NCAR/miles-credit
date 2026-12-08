@@ -9,8 +9,9 @@
 #   1. does nothing if this init and model were already handled (a marker file in $W/cron/);
 #   2. exits and waits for the next call until all 31 GEFS members have their 13 files and the download has
 #      stopped growing (no file newer than SETTLE_MIN minutes, and the same total size a minute apart);
-#   3. runs run_forecast.sh, then writes its output to $W/cron/{YYYYmmdd}_{model}.done, or .failed if it refused
-#      to submit. An init is submitted at most once; delete the marker to let it try again.
+#   3. runs run_forecast.sh with SUBMIT=1, so the last job sends the products to AIWQ, then writes its output to
+#      $W/cron/{YYYYmmdd}_{model}.done, or .failed if it refused to submit (for example AIWQ_MODEL unset, or no
+#      token file). An init is submitted at most once; delete the marker to let it try again.
 #
 #   cron_forecast.sh [INIT]    INIT defaults to the most recent Thursday (UTC)
 #
@@ -18,10 +19,13 @@
 #   MODEL       ep69 or ep88 [ep69]
 #   QUEUE       [casper@casper-pbs], the form that reaches Casper's PBS server from the cron server
 #   WEEKS       [auto]: the product weeks the quintile thresholds cover
+#   SUBMIT      [1]: send the products to AIWQ; SUBMIT=0 only makes them
+#   AIWQ_MODEL  the registered model name to submit as (no default; required with SUBMIT=1). AIWQ_TEAM,
+#               AIWQ_TOKEN_FILE and SUBMIT_ENV: see pbs/paths.sh.
 #   SETTLE_MIN  minutes the GEFS download must be quiet [30]
 #   DRY_RUN=1   run the checks and print the qsub commands; writes no marker
 #   and everything run_forecast.sh takes (W, ACCOUNT, NOTIFY_EMAIL, NTASK, GPU_TYPE, TF32, CONDA_ENV, ...).
-# Nothing is sent to AIWQ, and scoring stays manual (the observations need the team token).
+# Scoring stays manual.
 
 set -uo pipefail
 
@@ -32,6 +36,7 @@ source "$CODE/climate/aiwq/pbs/paths.sh"
 export CONDA_ENV W
 MODEL=${MODEL:-ep69}
 export QUEUE=${QUEUE:-casper@casper-pbs}
+export SUBMIT=${SUBMIT:-1}
 SETTLE_MIN=${SETTLE_MIN:-30}
 DRY_RUN=${DRY_RUN:-0}
 
