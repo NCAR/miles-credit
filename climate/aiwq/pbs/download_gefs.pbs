@@ -1,0 +1,17 @@
+#!/bin/bash -l
+# Download one init's GEFS cold-start tiles (31 members x 13 files, ~122 GB) from NOAA's public bucket into
+# $GEFS_ROOT/gefs.{YYYYmmdd}/00/. run_forecast.sh queues it first when they are not there yet; a rerun resumes.
+#   qsub -v INIT=2026-12-10[,GEFS_ROOT=...][,CODE=<checkout>] climate/aiwq/pbs/download_gefs.pbs
+#PBS -N aiwq-gefs
+#PBS -A NAML0001
+#PBS -q casper
+#PBS -l select=1:ncpus=4:mem=16GB
+#PBS -l walltime=02:00:00
+#PBS -j oe
+#PBS -o /glade/derecho/scratch/cbecker/aiwq_gen2/logs/
+
+set -euo pipefail
+: "${INIT:?pass -v INIT=YYYY-MM-DD}"
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+source "$CODE/climate/aiwq/pbs/setup.sh"
+time python -m aiwq.gefs_download --init "$INIT" --gefs-root "$GEFS_ROOT"

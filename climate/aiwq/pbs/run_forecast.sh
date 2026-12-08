@@ -7,6 +7,7 @@
 #   SUBMIT=1 climate/aiwq/pbs/run_forecast.sh 2026-12-10   # and send the products to AIWQ
 #
 # It checks the inputs, then submits PBS jobs, each waiting for the one before to succeed:
+#   0. download_gefs.pbs  only when $GEFS_ROOT lacks this init: its GEFS tiles from NOAA's bucket (CPU, ~122 GB)
 #   1. build_ics.pbs  the 31 GEFS initial conditions and the forcing (CPU, ~2 min)
 #   2. ensemble.pbs   341 members x 32 days, a job array with one GPU per task (~40 min on 8 V100s)
 #   3. products.pbs   weeks 3-4 quintile probabilities on the 1.5 degree grid (CPU, ~4 min)
@@ -86,12 +87,24 @@ case "$SUBMIT" in 0 | 1) ;; *) die "SUBMIT is 0 or 1, not '$SUBMIT'" ;; esac
 [ -r "$QTOT_RANGE" ] || die "cannot read QTOT_RANGE=$QTOT_RANGE"
 
 GEFS_DIR=$GEFS_ROOT/gefs.$DAY/00
-missing=()
+have=0
 for m in c00 $(seq -f 'p%02g' 1 30); do
-    [ -n "$(ls -A "$GEFS_DIR/$m" 2>/dev/null)" ] || missing+=("$m")
+    for f in gfs_ctrl.nc gfs_data.tile{1..6}.nc sfc_data.tile{1..6}.nc; do
+        [ -s "$GEFS_DIR/$m/$f" ] && have=$((have + 1))
+    done
 done
-[ ${#missing[@]} -lt 31 ] || die "no GEFS tiles in $GEFS_DIR (the live job downloads them on the init day)"
-[ ${#missing[@]} -eq 0 ] || die "GEFS members missing in $GEFS_DIR: ${missing[*]}"
+if [ "$have" -eq 403 ]; then
+    DOWNLOAD=0
+    echo "  GEFS     $GEFS_DIR"
+else
+    DOWNLOAD=1
+    msg=$("$PY" -m aiwq.gefs_download --init "$INIT" --gefs-root "$GEFS_ROOT" --check 2>&1) ||
+        die "$msg; NOAA posts them at about 04 UTC on the init day"
+    parent=$GEFS_ROOT
+    while [ ! -e "$parent" ]; do parent=$(dirname "$parent"); done
+    [ -w "$parent" ] || die "GEFS_ROOT=$GEFS_ROOT has $have of 403 files for $INIT and is not writable for the download"
+    echo "  GEFS     downloaded first into $GEFS_DIR ($have of 403 files there now)"
+fi
 
 [ ! -e "$W/ensembles/${DAY}_00/$TAG" ] ||
     die "$W/ensembles/${DAY}_00/$TAG already exists: move it away or choose another TAG"
@@ -187,7 +200,14 @@ submit() { # submit <dry-run placeholder> <qsub arguments...>; prints the job id
 [ "$DRY_RUN" = 1 ] && echo -e "\nDry run, nothing submitted. The commands:\n"
 COMMON=(-q "$QUEUE" -A "$ACCOUNT" -o "$W/logs/")
 [ -z "$NOTIFY_EMAIL" ] || COMMON+=(-m a -M "$NOTIFY_EMAIL")
-J1=$(submit ICS_JOB "${COMMON[@]}" -v "$VARS" climate/aiwq/pbs/build_ics.pbs)
+J0=
+DEP=()
+if [ "$DOWNLOAD" = 1 ]; then
+    J0=$(submit GEFS_JOB "${COMMON[@]}" -v "$VARS" climate/aiwq/pbs/download_gefs.pbs)
+    submitted+=("$J0")
+    DEP=(-W "depend=afterok:$J0")
+fi
+J1=$(submit ICS_JOB "${COMMON[@]}" ${DEP[@]+"${DEP[@]}"} -v "$VARS" climate/aiwq/pbs/build_ics.pbs)
 submitted+=("$J1")
 J2=$(submit ENSEMBLE_JOB "${COMMON[@]}" -J "0-$((NTASK - 1))" \
     -l "select=1:ncpus=8:ngpus=1:mem=64GB:gpu_type=$GPU_TYPE" -W "depend=afterok:$J1" \
@@ -208,7 +228,8 @@ fi
 cat <<EOF
 
 Submitted (each job starts only if the one before it succeeds):
-  $J1  initial conditions and forcing  (~2 min)
+${J0:+  $J0  GEFS download  (~122 GB)
+}  $J1  initial conditions and forcing  (~2 min)
   $J2  ensemble on $NTASK x $GPU_TYPE  (~40 min on 8 V100s)
   $J3  products  (~4 min)
 ${J4:+  $J4  send to AIWQ  (~2 min)

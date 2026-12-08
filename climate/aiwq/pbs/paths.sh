@@ -4,10 +4,12 @@
 
 CONDA_ENV=${CONDA_ENV:-/glade/work/cbecker/conda-envs/credit-aiwq}
 W=${W:-/glade/derecho/scratch/${USER:-$(id -un)}/aiwq_gen2}  # ICs, forcing, ensembles, products, logs
+# GEFS tiles: downloaded here by download_gefs.pbs when missing. The live job's copy, while it runs:
+# /glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS
+GEFS_ROOT=${GEFS_ROOT:-$W/gefs}
 
 # Inputs, read only
 QTOT_RANGE=${QTOT_RANGE:-/glade/derecho/scratch/cbecker/aiwq_gen2/training_ranges/training_range_qtot.nc}
-GEFS_ROOT=${GEFS_ROOT:-/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS}
 LIVE_ROOT=${LIVE_ROOT:-/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init}
 # quoted: an unquoted } inside ${...:-...} would end the default at "{year"
 CESM_TEMPLATE=${CESM_TEMPLATE:-"/glade/derecho/scratch/kjmayer/CREDIT_runs/S2Socnlndatm_MLdata/b.e21.CREDIT_climate_branch_allvars_{year}.zarr"}

@@ -23,24 +23,26 @@ climate/aiwq/pbs/run_forecast.sh 2026-12-03 ep88        # the live pipeline's ch
 SUBMIT=1 climate/aiwq/pbs/run_forecast.sh 2026-12-10   # and send the products to AIWQ
 ```
 
-The script checks every input first, then submits three PBS jobs (four with `SUBMIT=1`), each starting only if the
-one before it succeeded:
+The script checks every input first, then submits the PBS jobs below, each starting only if the one before it
+succeeded:
 
 | Job | Does | Time |
 |---|---|---|
+| `pbs/download_gefs.pbs` | only when `$GEFS_ROOT` lacks the init: its GEFS tiles from NOAA's public bucket (~122 GB) | not yet measured, CPU |
 | `pbs/build_ics.pbs` | 31 GEFS initial conditions on the CAM grid, and the forcing | ~2 min, CPU |
 | `pbs/ensemble.pbs` | 341 members x 32 days, a job array with one GPU per task | ~40 min on 8 V100s |
 | `pbs/products.pbs` | weeks 3-4 quintile probabilities on the 1.5 degree grid | ~4 min, CPU |
 | `pbs/submit.pbs` | only with `SUBMIT=1`: sends the products to AIWQ | ~2 min, CPU |
 
-Everything is written under `$W` (default `/glade/derecho/scratch/$USER/aiwq_gen2`): `ics/`, `forcing/`,
+Everything is written under `$W` (default `/glade/derecho/scratch/$USER/aiwq_gen2`): `gefs/`, `ics/`, `forcing/`,
 `ensembles/{YYYYmmdd}_00/{tag}/`, `products/{YYYYmmdd}/{tag}/` and `logs/`. `run_forecast.sh --help` lists the settings
 (project `ACCOUNT`, `NTASK`, `GPU_TYPE`, `TF32`, `TAG`, `WEEKS`, `SUBMIT`, ...); input paths are in `pbs/paths.sh`.
 Without `SUBMIT=1` nothing is sent to AIWQ.
 
 Limits:
-- It needs the raw GEFS tiles that the live AIWQ job downloads on each Thursday init, so it only runs for dates the
-  live job has fetched (and that the scratch purge has not removed).
+- The GEFS tiles come from NOAA's public bucket (`gs://gfs-ensemble-forecast-system`, no login), which posts each
+  00Z init at about 04 UTC and keeps old inits. Before then the script stops with "0 of 403 files on the bucket". To
+  use the live job's copy instead, set `GEFS_ROOT=/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS`.
 - The CESM quintile thresholds end on 2026-12-31. For later weeks the script stops and asks for `WEEKS=3` (or a newer
   thresholds file through `THRESHOLDS=...`).
 - The model weights, Qtot clip ranges and thresholds are read from other users' directories (see `pbs/paths.sh` and
@@ -69,8 +71,8 @@ Casper's login nodes don't allow `crontab`; NCAR runs cron jobs on `cron.hpc.uca
 15 * * * 4,5 /glade/work/cbecker/miles-credit-aiwq/climate/aiwq/pbs/cron_forecast.sh >> /glade/derecho/scratch/cbecker/aiwq_gen2/logs/cron.log 2>&1
 ```
 
-Each call looks at the most recent Thursday init. Once the live job's GEFS download for it is complete (all 31 members
-with their 13 files, and nothing written for 30 minutes), it runs `run_forecast.sh` with `QUEUE=casper@casper-pbs`
+Each call looks at the most recent Thursday init. Once all of its GEFS files (31 members x 13) are on NOAA's bucket,
+it runs `run_forecast.sh`, which queues their download first, with `QUEUE=casper@casper-pbs`
 (how the cron server reaches Casper's PBS), `WEEKS=auto` and `SUBMIT=1`, so the products are sent to AIWQ. It
 records the outcome in
 `$W/cron/{YYYYmmdd}_{model}.done` or `.failed`. `.done` means the jobs were queued; whether the upload worked is in the
@@ -85,7 +87,9 @@ Try it from a login node first; this goes through every check and prints the `qs
 DRY_RUN=1 climate/aiwq/pbs/cron_forecast.sh 2026-12-03
 ```
 
-Each week uses about 5.3 V100 GPU-hours and adds about 72 GB of ensemble output to `$W`. Scoring is not part of it.
+Each week uses about 5.3 V100 GPU-hours and adds about 122 GB of GEFS tiles and 72 GB of ensemble output to `$W`;
+nothing is deleted automatically (the GEFS tiles can go once the ICs exist, since the bucket keeps them). Scoring is
+not part of it.
 
 ### The conda env
 
