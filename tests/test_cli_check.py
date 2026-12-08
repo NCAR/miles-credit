@@ -1301,3 +1301,22 @@ def test_example_config_has_no_errors(example):
         conf = yaml.safe_load(f)
     rep = _run(conf)
     assert _wheres(rep) == set(), _text(rep)
+
+
+# ---------------------------------------------------------------------------
+# trainer.sn_guard (spectral-norm guard, #576)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, True, False, {}, {"min_norm": 0.25, "warn_every": 10}])
+def test_sn_guard_valid(conf, value):
+    conf["trainer"]["sn_guard"] = value
+    assert "trainer.sn_guard" not in _wheres(_run(conf))
+
+
+def test_sn_guard_typo_and_bad_values(conf):
+    conf["trainer"]["sn_guard"] = {"min_nrom": 0.3, "warn_every": 0}
+    rep = _run(conf)
+    msgs = [f.message for f in rep.findings if f.where == "trainer.sn_guard" and f.severity == "error"]
+    assert any("unknown key 'min_nrom'" in m and "did you mean 'min_norm'" in m for m in msgs)
+    assert any("'warn_every' must be an integer >= 1" in m for m in msgs)
