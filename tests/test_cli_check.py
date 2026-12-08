@@ -1278,6 +1278,66 @@ def test_unknown_cluster_still_reports_memory(tmp_path):
     assert "was not compared" in finding.message
 
 
+# ---------------------------------------------------------------------------
+# padding_conf: refresh_lon_halo and the pole flip (PR #581)
+# ---------------------------------------------------------------------------
+
+_U, _V = "ERA5/prognostic/3d/T", "ERA5/prognostic/3d/Q"  # stand-ins for u/v in the base config
+
+
+def _pad(conf, **pad):
+    conf["model"]["padding_conf"] = {"activate": True, "mode": "earth", "pad_lat": [0, 0], "pad_lon": [32, 32], **pad}
+    return conf
+
+
+def _pad_findings(rep, severity="error"):
+    return [f for f in rep.findings if f.severity == severity and f.where.startswith("model.padding_conf")]
+
+
+def test_padding_refresh_lon_halo_valid(conf):
+    rep = _run(_pad(conf, refresh_lon_halo=True))
+    assert not _pad_findings(rep)
+
+
+def test_padding_refresh_lon_halo_needs_wxformer(conf):
+    conf["model"]["type"] = "fuxi"
+    rep = _run(_pad(conf, refresh_lon_halo=True))
+    assert any("only implemented by WXFormer" in f.message for f in _pad_findings(rep))
+
+
+def test_padding_refresh_lon_halo_geometry(conf):
+    msgs = lambda r: "\n".join(f.message for f in _pad_findings(r))  # noqa: E731
+    assert "symmetric pad_lon" in msgs(_run(_pad(copy.deepcopy(conf), refresh_lon_halo=True, pad_lon=[16, 32])))
+    assert "divide by 16" in msgs(_run(_pad(copy.deepcopy(conf), refresh_lon_halo=True, pad_lon=[8, 8])))
+    assert "mode: earth" in msgs(_run(_pad(copy.deepcopy(conf), refresh_lon_halo=True, mode="mirror")))
+
+
+def test_padding_refresh_lon_halo_omitted_pad_lon_uses_the_default(conf):
+    """No pad_lon: TensorPadding pads 40 columns, which the default strides (x32) cannot refresh. This used to pass."""
+    _pad(conf, refresh_lon_halo=True)
+    del conf["model"]["padding_conf"]["pad_lon"]
+    msgs = [f.message for f in _pad_findings(_run(conf))]
+    assert any("pad_lon (40)" in m and "TensorPadding's default [40, 40]" in m for m in msgs), msgs
+
+
+def test_padding_pole_flip_vars(conf):
+    rep = _run(_pad(conf, pole_flip_vars=[_U, "ERA5/prognostic/3d/W"], pole_flip_offsets=0))
+    msgs = [f.message for f in _pad_findings(rep)]
+    assert any("'ERA5/prognostic/3d/W' is not a model input variable" in m for m in msgs)
+    assert not any(_U in m for m in msgs)
+
+
+def test_padding_pole_flip_auto_needs_input_scaler(conf):
+    rep = _run(_pad(conf, pole_flip_vars=[_U, _V]))  # base config scales only the output (inverse_transform)
+    assert any("bridgescaler_transform" in f.message for f in _pad_findings(rep))
+    conf["preblocks"]["per_step"]["scale"] = {
+        "type": "bridgescaler_transform",
+        "args": {"scaler_path": conf["loss"]["args"]["scaler_path"], "variables": []},
+    }
+    rep = _run(conf)
+    assert not any("bridgescaler_transform" in f.message for f in _pad_findings(rep))
+
+
 # ===========================================================================
 # Shipped example configs
 # ===========================================================================

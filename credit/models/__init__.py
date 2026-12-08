@@ -351,6 +351,9 @@ def load_model(conf, load_weights=False, model_name=False):
     )  # imported here so that importing credit.models does not automatically load credit.registry
 
     load_custom_objects(conf)  # register any custom classes listed under custom_objects in the config
+    from credit.boundary_padding import resolve_pole_flip
+
+    resolve_pole_flip(conf)  # padding_conf.pole_flip_vars (variable keys) -> pole_flip_channels / offsets
     model_conf = conf["model"]
 
     if "type" not in model_conf:
