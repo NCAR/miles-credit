@@ -454,3 +454,61 @@ def test_trains_two_autoregressive_steps_with_ema(tmp_path):
     assert results["train_forecast_len"][-1] == 2
     assert any(not torch.equal(before[k], v.cpu()) for k, v in model.state_dict().items())
     assert trainer.ema is not None and trainer.ema.step > 0
+
+
+# ---------------------------------------------------------------------------
+# Attention implementations and torch.compile
+# ---------------------------------------------------------------------------
+
+
+def _attention_before_cached_grid(attn, x):
+    """Attention.forward as it was before the relative-position grid became a buffer (the reference)."""
+    from einops import rearrange
+
+    *_, height, width, heads, wsz, device = (*x.shape, attn.heads, attn.window_size, x.device)
+    x = attn.norm(x)
+    if attn.attn_type == "short":
+        x = rearrange(x, "b d (h s1) (w s2) -> (b h w) d s1 s2", s1=wsz, s2=wsz)
+    else:
+        x = rearrange(x, "b d (l1 h) (l2 w) -> (b h w) d l1 l2", l1=wsz, l2=wsz)
+    q, k, v = attn.to_qkv(x).chunk(3, dim=1)
+    q, k, v = map(lambda t: rearrange(t, "b (h d) x y -> b h (x y) d", h=heads), (q, k, v))
+    q = q * attn.scale
+    sim = torch.einsum("b h i d, b h j d -> b h i j", q, k)
+    pos = torch.arange(-wsz, wsz + 1, device=device)
+    rel_pos = rearrange(torch.stack(torch.meshgrid(pos, pos, indexing="ij")), "c i j -> (i j) c").to(x.dtype)
+    sim = sim + attn.dpb(rel_pos)[attn.rel_pos_indices]
+    out = torch.einsum("b h i j, b h j d -> b h i d", attn.dropout(sim.softmax(dim=-1)), v)
+    out = attn.to_out(rearrange(out, "b h (x y) d -> b (h d) x y", x=wsz, y=wsz))
+    if attn.attn_type == "short":
+        return rearrange(out, "(b h w) d s1 s2 -> b d (h s1) (w s2)", h=height // wsz, w=width // wsz)
+    return rearrange(out, "(b h w) d l1 l2 -> b d (l1 h) (l2 w)", h=height // wsz, w=width // wsz)
+
+
+@pytest.mark.parametrize("attn_type,window", [("short", 4), ("long", 8), ("long", 1)])
+def test_einsum_attention_unchanged_bit_for_bit(attn_type, window):
+    """The cached relative-position grid changes nothing: same values and gradients as before."""
+    from credit.models.wxformer.wxformer_simple import Attention
+
+    torch.manual_seed(0)
+    attn = Attention(32, attn_type, window, dim_head=8)
+    x = torch.randn(2, 32, 16, 16, requires_grad=True)
+    a, b = attn(x), _attention_before_cached_grid(attn, x)
+    assert torch.equal(a, b)
+    seed = torch.randn_like(a)
+    ga = torch.autograd.grad((a * seed).sum(), [x, *attn.parameters()])
+    gb = torch.autograd.grad((b * seed).sum(), [x, *attn.parameters()])
+    for p, q in zip(ga, gb):
+        assert torch.equal(p, q)
+    assert "rel_pos_grid" not in attn.state_dict()  # non-persistent: checkpoints are unchanged
+
+
+def test_compiles_in_one_graph_with_spectral_norm():
+    """Training mode (spectral-norm power iteration in the hooks) and eval both trace without a graph break."""
+    torch._dynamo.reset()
+    model, x = _built()
+    compiled = torch.compile(model, backend="aot_eager", fullgraph=True, dynamic=False)
+    for train in (True, False):  # fullgraph: a graph break raises
+        model.train(train)
+        out = compiled(x)
+        assert out.shape == (2, 6, 1, 37, 70) and torch.isfinite(out).all()
