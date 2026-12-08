@@ -14,7 +14,6 @@ import xarray as xr
 import yaml
 from torch.utils.data import default_collate
 
-from credit.cli._plot import _build_channel_map
 from credit.datasets import MultiSourceDataset
 from credit.datasets.gen_2.grid_utils import GridSchema
 from credit.models import load_model
@@ -84,19 +83,24 @@ def init_pred_truth():
     with torch.no_grad():
         y_pred = model(batch["x"])
 
-    chmap = _build_channel_map(conf)
+    # Channel layout comes from the concat preblock: the target map covers y and y_pred,
+    # the input map covers x (which also holds forcing/static channels, skipped here).
+    target_map = batch["metadata"]["target"]["_channel_map"]
+    input_map = batch["metadata"]["input"]["_channel_map"]
+    era5_keys = [k for k in target_map if k.startswith("ERA5/")]
     levels = conf["data"]["source"]["ERA5"]["levels"]
     grid = GridSchema.load(GRID_SCHEMA_FILE)
 
-    def to_ds(t):
+    def to_ds(t, chmap):
         a = t.squeeze(0)
         if a.ndim == 4:  # (C, time, H, W) -> (C, H, W)
             a = a[:, 0]
         a = a.cpu().numpy()
-        data = {
-            name: (("level", "lat", "lon"), a[ch]) if len(ch) > 1 else (("lat", "lon"), a[ch[0]])
-            for name, ch in chmap.items()
-        }
+        data = {}
+        for key in era5_keys:
+            ch = a[chmap[key]["slice"]]
+            name = key.split("/")[-1]
+            data[name] = (("level", "lat", "lon"), ch) if ch.shape[0] > 1 else (("lat", "lon"), ch[0])
         return xr.Dataset(data, coords={"level": levels, "lat": grid.lat, "lon": grid.lon})
 
     def _flatten_levels(ds):
@@ -110,11 +114,9 @@ def init_pred_truth():
                 out[name] = da
         return xr.Dataset(out)
 
-    # x also has forcing/static channels (tisr, geopotential_at_surface, land_sea_mask), but concat puts
-    # prognostic channels first, in the same order as chmap; so init holds the true initial conditions.
-    init = _flatten_levels(to_ds(batch["x"]))
-    pred = _flatten_levels(to_ds(y_pred))
-    truth = _flatten_levels(to_ds(batch["y"]))
+    init = _flatten_levels(to_ds(batch["x"], input_map))
+    pred = _flatten_levels(to_ds(y_pred, target_map))
+    truth = _flatten_levels(to_ds(batch["y"], target_map))
     return init, pred, truth
 
 
