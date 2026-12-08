@@ -342,3 +342,34 @@ def test_pole_flip_offsets_auto_rejects_non_standardizing_scalers(tmp_path, monk
     monkeypatch.setattr(bridgescaler, "load_scaler_dict", lambda p: {"input": {"ERA5": {U: mm, V: mm}}})
     with pytest.raises(ValueError, match="standardizing scaler"):
         resolve_pole_flip(_auto_conf(tmp_path, ["mm.json"]))
+
+
+def test_refresh_uses_the_padding_actually_applied_when_pad_lon_is_omitted():
+    """An omitted pad_lon means TensorPadding's default (40 columns), not 0. The halo refresh used to assume 0, so the
+    hooks treated the copied halo as part of the physical grid; now it checks and uses the real padding."""
+    import inspect
+
+    from credit.boundary_padding import DEFAULT_PAD_LON, TensorPadding
+
+    assert inspect.signature(TensorPadding).parameters["pad_lon"].default == DEFAULT_PAD_LON
+    conf = {"activate": True, "mode": "earth", "pad_lat": [6, 6]}  # no pad_lon
+    assert _small_wxformer().padding_opt.pad_WE == [16, 16]
+    with pytest.raises(ValueError, match=r"pad_lon \(40\) and image_width \(128\) to divide by 16"):
+        CrossFormer(
+            image_height=52,
+            image_width=128,
+            frames=1,
+            channels=2,
+            surface_channels=1,
+            input_only_channels=1,
+            output_only_channels=0,
+            levels=2,
+            dim=(32, 64, 128, 256),
+            depth=(1, 1, 1, 1),
+            global_window_size=(4, 2, 1, 1),
+            local_window_size=2,
+            cross_embed_kernel_sizes=((4, 8), (2, 4), (2, 4), (2, 4)),
+            cross_embed_strides=(2, 2, 2, 2),
+            padding_conf={**conf, "refresh_lon_halo": True},
+        )
+    assert _small_wxformer(refresh_lon_halo=True)._lon_halo_pad == 16  # explicit pad_lon: the hooks get it

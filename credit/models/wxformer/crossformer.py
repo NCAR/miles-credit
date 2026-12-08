@@ -917,8 +917,10 @@ class CrossFormer(BaseModel):
         if self.use_padding and padding_conf.get("refresh_lon_halo", False):
             from credit.models.wxformer.lon_halo import install_lon_halo_refresh, lon_halo_reduction
 
-            pad_lon = list(padding_conf.get("pad_lon", (0, 0)))
-            if padding_conf.get("mode", "earth") != "earth" or pad_lon[0] != pad_lon[1]:
+            # The padding TensorPadding actually applies (its default when pad_lon is omitted), not a guess.
+            pad_we = self.padding_opt.pad_WE
+            pad_lon = [pad_we, pad_we] if isinstance(pad_we, int) else list(pad_we)
+            if self.padding_opt.mode != "earth" or pad_lon[0] != pad_lon[1]:
                 raise ValueError("refresh_lon_halo needs mode 'earth' and a symmetric pad_lon")
             reduction = lon_halo_reduction(cross_embed_strides, patch_height, patch_width)
             if pad_lon[0] % reduction or image_width % reduction:
@@ -927,6 +929,7 @@ class CrossFormer(BaseModel):
                     f"{reduction}, the total longitude downsampling (cross_embed_strides {list(cross_embed_strides)}"
                     f"{f' x patch_width {patch_width}' if reduction != math.prod(cross_embed_strides) else ''})"
                 )
+            self._lon_halo_pad = pad_lon[0]
             install_lon_halo_refresh(
                 self,
                 pad_lon[0],

@@ -230,7 +230,11 @@ model:
   checkpoints load unchanged. Needs `mode: earth`, a symmetric `pad_lon`, and
   `pad_lon` and `image_width` divisible by the product of
   `cross_embed_strides` (times `patch_width` with the cube embedding); not
-  compatible with domain parallelism.
+  compatible with domain parallelism. An omitted `pad_lon` means the
+  `TensorPadding` default of 40 columns, which no stride-2 WXFormer can
+  refresh, so set it explicitly. The 1° example above cannot turn it on:
+  with strides `[2, 2, 2, 2]` the width must be a multiple of 16, and 360 is
+  not.
 - **`padding_conf.pole_flip_vars` / `pole_flip_offsets`** (optional) — the
   pole padding reflects the rows nearest each pole with a 180° shift, but the
   eastward and northward wind components reverse sign across the pole. List
@@ -241,17 +245,27 @@ model:
   `pole_flip_offsets: auto` (the default) applies z → −z − 2μ/σ with μ, σ from
   the input scaler; give an explicit dict for non-standardizing scalers.
 
+  A 0.25° ERA5 example that passes `credit check` (the geometry of
+  `config/gen_2/examples/wxformer_era5_025deg_6hr.yml`):
+
   ```yaml
-  padding_conf:
-    activate: True
-    mode: earth
-    pad_lat: [119, 120]
-    pad_lon: [16, 16]
-    refresh_lon_halo: true
-    pole_flip_vars:
-      - ERA5/prognostic/3d/u_component_of_wind
-      - ERA5/prognostic/3d/v_component_of_wind
-    pole_flip_offsets: auto
+  model:
+    type: wxformer_base
+    image_height: 721
+    image_width: 1440                  # 1440 / 16 = 90
+    cross_embed_strides: [2, 2, 2, 2]  # longitude downsampling 2*2*2*2 = 16
+    global_window_size: [10, 5, 2, 1]
+    local_window_size: 10
+    padding_conf:
+      activate: True
+      mode: earth
+      pad_lat: [40, 40]
+      pad_lon: [80, 80]                # 80 / 16 = 5 halo columns at the coarsest stage
+      refresh_lon_halo: true
+      pole_flip_vars:
+        - ERA5/prognostic/3d/u_component_of_wind
+        - ERA5/prognostic/3d/v_component_of_wind
+      pole_flip_offsets: auto          # needs an input bridgescaler_transform; else give offsets
   ```
 
 WXFormer also has ensemble and diffusion variants that reuse this backbone —

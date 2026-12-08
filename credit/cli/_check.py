@@ -849,12 +849,16 @@ def _check_padding_conf(conf: dict, rep: _Report) -> None:
             )
         if mode != "earth":
             rep.error(f"{where}.refresh_lon_halo", f"refresh_lon_halo needs mode: earth (got {mode!r}).")
-        pad_lon = pad.get("pad_lon") or [0, 0]
+        from credit.boundary_padding import DEFAULT_PAD_LON
+
+        omitted = pad.get("pad_lon") is None
+        pad_lon = list(DEFAULT_PAD_LON) if omitted else pad["pad_lon"]
         pad_lon = [pad_lon, pad_lon] if isinstance(pad_lon, int) else list(pad_lon)
+        default_note = f" (pad_lon is omitted, so TensorPadding's default {pad_lon} applies)" if omitted else ""
         if len(pad_lon) != 2 or pad_lon[0] != pad_lon[1]:
             rep.error(
                 f"{where}.pad_lon",
-                f"refresh_lon_halo needs a symmetric pad_lon, got {pad_lon}.",
+                f"refresh_lon_halo needs a symmetric pad_lon, got {pad_lon}{default_note}.",
                 fix="Use the same halo on both sides, e.g. pad_lon: [16, 16].",
             )
         else:
@@ -871,7 +875,7 @@ def _check_padding_conf(conf: dict, rep: _Report) -> None:
                     f"{where}.pad_lon",
                     f"refresh_lon_halo needs {' and '.join(bad)} to divide by {r}, the total longitude "
                     f"downsampling (product of cross_embed_strides {strides}, times patch_width when the cube "
-                    "embedding is on): the halo must be a whole number of columns at every stage.",
+                    f"embedding is on): the halo must be a whole number of columns at every stage{default_note}.",
                     fix=f"Use a pad_lon that is a multiple of {r}, e.g. pad_lon: [{max(r, pad_lon[0] // r * r)}, "
                     f"{max(r, pad_lon[0] // r * r)}].",
                 )

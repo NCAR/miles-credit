@@ -8,12 +8,18 @@ import torch.nn.functional as F
 logger = logging.getLogger(__name__)
 
 
+#: ``TensorPadding`` defaults for an omitted ``pad_lat`` / ``pad_lon``. ``credit check`` and the WXFormer halo refresh
+#: read them from here, so a config that leaves the key out is validated against the padding it actually gets.
+DEFAULT_PAD_LAT = (40, 40)
+DEFAULT_PAD_LON = (40, 40)
+
+
 class TensorPadding:
     def __init__(
         self,
         mode="earth",
-        pad_lat=(40, 40),
-        pad_lon=(40, 40),
+        pad_lat=DEFAULT_PAD_LAT,
+        pad_lon=DEFAULT_PAD_LON,
         pole_flip_channels=None,
         pole_flip_offsets=None,
         refresh_lon_halo=False,

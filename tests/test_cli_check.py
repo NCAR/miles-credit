@@ -1312,6 +1312,14 @@ def test_padding_refresh_lon_halo_geometry(conf):
     assert "mode: earth" in msgs(_run(_pad(copy.deepcopy(conf), refresh_lon_halo=True, mode="mirror")))
 
 
+def test_padding_refresh_lon_halo_omitted_pad_lon_uses_the_default(conf):
+    """No pad_lon: TensorPadding pads 40 columns, which the default strides (x32) cannot refresh. This used to pass."""
+    _pad(conf, refresh_lon_halo=True)
+    del conf["model"]["padding_conf"]["pad_lon"]
+    msgs = [f.message for f in _pad_findings(_run(conf))]
+    assert any("pad_lon (40)" in m and "TensorPadding's default [40, 40]" in m for m in msgs), msgs
+
+
 def test_padding_pole_flip_vars(conf):
     rep = _run(_pad(conf, pole_flip_vars=[_U, "ERA5/prognostic/3d/W"], pole_flip_offsets=0))
     msgs = [f.message for f in _pad_findings(rep)]
