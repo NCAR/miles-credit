@@ -34,7 +34,6 @@ from credit.cli import (
     _find_torchrun,
     _resolve_torchrun,
     _is_ncar_system,
-    _build_channel_map,
     _agent_read_file,
     _agent_list_files,
     _agent_bash,
@@ -63,7 +62,7 @@ def _make_minimal_conf(tmp_path, extra=None):
             "valid_forecast_len": 1,
         },
         "pbs": {
-            "project": "NAML0001",
+            "project": "TEST0000",
             "walltime": "06:00:00",
             "job_name": "test_job",
             "conda": "/glade/u/home/testuser/.conda/envs/credit",
@@ -88,7 +87,7 @@ def _casper_args(**kwargs):
         queue="casper",
         gpu_type="a100_80gb",
         walltime="06:00:00",
-        account="NAML0001",
+        account="TEST0000",
         conda_env="/some/env",
         torchrun="/usr/bin/torchrun",
         job_name="credit_gen2",
@@ -112,7 +111,7 @@ def _derecho_args(**kwargs):
         queue="main",
         gpu_type="a100_80gb",
         walltime="12:00:00",
-        account="NAML0001",
+        account="TEST0000",
         conda_env="/glade/work/benkirk/conda-envs/credit-derecho-torch28-nccl221",
         torchrun=None,
         job_name="credit_gen2",
@@ -335,6 +334,41 @@ class TestResolvePbsOpts:
         pbs_cfg = {"project": "OTHER"}
         r = _resolve_pbs_opts(args, pbs_cfg)
         assert r.account == "MYACCT"
+
+    def test_cli_flag_beats_config_and_env(self, monkeypatch):
+        monkeypatch.setenv("PBS_ACCOUNT", "ENV_ACCOUNT")
+        r = _resolve_pbs_opts(self._minimal_args(account="MYACCT"), {"project": "OTHER"})
+        assert r.account == "MYACCT"
+
+    def test_config_beats_env(self, monkeypatch):
+        monkeypatch.setenv("PBS_ACCOUNT", "ENV_ACCOUNT")
+        assert _resolve_pbs_opts(self._minimal_args(), {"project": "FROMCONFIG"}).account == "FROMCONFIG"
+
+    def test_empty_config_account_falls_through_to_env(self, monkeypatch):
+        monkeypatch.setenv("PBS_ACCOUNT", "ENV_ACCOUNT")
+        assert _resolve_pbs_opts(self._minimal_args(), {"project": ""}).account == "ENV_ACCOUNT"
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_cli_account_falls_through(self, monkeypatch, blank):
+        # A wrapper passing --account "$PROJ" with $PROJ unset must not block the config/env fallback.
+        monkeypatch.setenv("PBS_ACCOUNT", "ENV_ACCOUNT")
+        assert _resolve_pbs_opts(self._minimal_args(account=blank), {}).account == "ENV_ACCOUNT"
+        assert _resolve_pbs_opts(self._minimal_args(account=blank), {"project": "CFG"}).account == "CFG"
+
+    def test_blank_env_account_is_unset(self, monkeypatch):
+        monkeypatch.setenv("PBS_ACCOUNT", "  ")
+        with pytest.raises(SystemExit):
+            _resolve_pbs_opts(self._minimal_args(), {})
+
+    def test_account_is_stripped(self, monkeypatch):
+        assert _resolve_pbs_opts(self._minimal_args(account=" MYACCT "), {}).account == "MYACCT"
+
+    def test_dry_run_without_account_uses_placeholder(self, monkeypatch, capsys):
+        # A preview shouldn't need an account: render a placeholder and warn instead of exiting.
+        monkeypatch.delenv("PBS_ACCOUNT", raising=False)
+        r = _resolve_pbs_opts(self._minimal_args(dry_run=True), {})
+        assert r.account == "<UNSET>"
+        assert "PBS_ACCOUNT" in capsys.readouterr().err
 
     def test_falls_back_to_pbs_cfg(self):
         args = self._minimal_args(cluster="casper", account=None)
@@ -818,67 +852,6 @@ class TestIsNcarSystem:
 
 
 # ===========================================================================
-# TestBuildChannelMap
-# ===========================================================================
-
-
-class TestBuildChannelMap:
-    """Tests for _build_channel_map."""
-
-    def _minimal_conf(self, vars_3d, vars_2d_prog, vars_2d_diag, n_levels=3):
-        return {
-            "data": {
-                "source": {
-                    "ERA5": {
-                        "levels": list(range(n_levels)),
-                        "variables": {
-                            "prognostic": {
-                                "vars_3D": vars_3d,
-                                "vars_2D": vars_2d_prog,
-                            },
-                            "diagnostic": {
-                                "vars_2D": vars_2d_diag,
-                            },
-                        },
-                    }
-                }
-            }
-        }
-
-    def test_3d_vars_span_n_levels(self):
-        conf = self._minimal_conf(["U", "V"], [], [], n_levels=4)
-        cmap = _build_channel_map(conf)
-        assert len(cmap["U"]) == 4
-        assert len(cmap["V"]) == 4
-
-    def test_2d_vars_span_one_channel(self):
-        conf = self._minimal_conf([], ["SP", "T2M"], [], n_levels=3)
-        cmap = _build_channel_map(conf)
-        assert len(cmap["SP"]) == 1
-        assert len(cmap["T2M"]) == 1
-
-    def test_diagnostic_2d_vars_appended(self):
-        conf = self._minimal_conf([], [], ["precip"], n_levels=3)
-        cmap = _build_channel_map(conf)
-        assert "precip" in cmap
-        assert len(cmap["precip"]) == 1
-
-    def test_channel_indices_are_contiguous(self):
-        conf = self._minimal_conf(["U", "V"], ["SP"], ["precip"], n_levels=2)
-        cmap = _build_channel_map(conf)
-        # U: [0,1], V: [2,3], SP: [4], precip: [5]
-        assert cmap["U"] == [0, 1]
-        assert cmap["V"] == [2, 3]
-        assert cmap["SP"] == [4]
-        assert cmap["precip"] == [5]
-
-    def test_empty_conf_returns_empty(self):
-        conf = self._minimal_conf([], [], [], n_levels=5)
-        cmap = _build_channel_map(conf)
-        assert cmap == {}
-
-
-# ===========================================================================
 # TestAgentReadFile
 # ===========================================================================
 
@@ -1102,8 +1075,130 @@ class TestBuildParser:
     def test_rollout_defaults(self):
         parser = _build_parser()
         args = parser.parse_args(["rollout", "-c", "cfg.yml"])
-        assert args.mode == "none"
+        assert args.mode is None  # inference.mode from the config applies unless -m is given
         assert args.procs == 4
+        assert args.run_mode is None and args.init_time is None and args.save_dir is None
+
+    def test_rollout_overrides_forwarded(self, monkeypatch):
+        import credit.applications.rollout_gen2 as rollout_gen2
+        from credit.cli._submit import _rollout
+
+        seen = {}
+        monkeypatch.setattr(rollout_gen2, "main", lambda: seen.setdefault("argv", list(sys.argv)))
+        monkeypatch.setattr(sys, "argv", sys.argv)
+        args = _build_parser().parse_args(
+            [
+                "rollout",
+                "-c",
+                "cfg.yml",
+                "--run-mode",
+                "single",
+                "--init-time",
+                "2020-06-01T00",
+                "--save-dir",
+                "/out",
+                "-m",
+                "none",
+            ]
+        )
+        _rollout(args)
+        assert seen["argv"] == [
+            "credit-rollout",
+            "-c",
+            "cfg.yml",
+            "-p",
+            "4",
+            "--run-mode",
+            "single",
+            "--init-time",
+            "2020-06-01T00:00:00",
+            "--save-dir",
+            "/out",
+            "--mode",
+            "none",
+        ]
+
+    def test_rollout_rejects_unknown_run_mode(self):
+        with pytest.raises(SystemExit):
+            _build_parser().parse_args(["rollout", "-c", "cfg.yml", "--run-mode", "hindcast"])
+
+    def test_rollout_rejects_unknown_mode(self):
+        with pytest.raises(SystemExit):
+            _build_parser().parse_args(["rollout", "-c", "cfg.yml", "-m", "mpi"])
+
+    @pytest.mark.parametrize("bad", ["2020060100", "not-a-date", "2020-06-01T00-07:00"])
+    def test_rollout_rejects_bad_init_time(self, bad):
+        with pytest.raises(SystemExit):
+            _build_parser().parse_args(["rollout", "-c", "cfg.yml", "--init-time", bad])
+
+    def _forwarded_argv(self, monkeypatch, cli_args):
+        import credit.applications.rollout_gen2 as rollout_gen2
+        from credit.cli._submit import _rollout
+
+        seen = {}
+        monkeypatch.setattr(rollout_gen2, "main", lambda: seen.setdefault("argv", list(sys.argv)))
+        monkeypatch.setattr(sys, "argv", sys.argv)
+        _rollout(_build_parser().parse_args(["rollout", "-c", "cfg.yml", *cli_args]))
+        return seen.get("argv")
+
+    def test_rollout_unset_flags_not_forwarded(self, monkeypatch):
+        assert self._forwarded_argv(monkeypatch, []) == ["credit-rollout", "-c", "cfg.yml", "-p", "4"]
+
+    def test_rollout_utc_init_time_normalized(self, monkeypatch):
+        argv = self._forwarded_argv(monkeypatch, ["--init-time", "2020-06-01T06Z"])
+        assert argv[-2:] == ["--init-time", "2020-06-01T06:00:00"]
+
+    def test_rollout_ensemble_size_rejected(self, monkeypatch):
+        with pytest.raises(SystemExit, match="ensemble-size"):
+            self._forwarded_argv(monkeypatch, ["--ensemble-size", "50"])
+
+    def test_rollout_init_time_conflicts_with_batch(self, monkeypatch):
+        with pytest.raises(SystemExit, match="conflicts with --run-mode batch"):
+            self._forwarded_argv(monkeypatch, ["--run-mode", "batch", "--init-time", "2020-06-01T00"])
+
+    def test_rollout_gen2_parser_accepts_forwarded_argv(self, monkeypatch):
+        """Contract: rollout_gen2's own parser accepts everything ``credit rollout`` forwards."""
+        from credit.applications.rollout_gen2 import _parse_args
+
+        argv = self._forwarded_argv(
+            monkeypatch,
+            ["--run-mode", "single", "--init-time", "2020-06-01T06Z", "--save-dir", "/out", "-m", "none", "-p", "8"],
+        )
+        args = _parse_args(argv[1:])
+        assert args.model_config == "cfg.yml"
+        assert args.num_cpus == 8
+        assert args.run_mode == "single"
+        assert args.init_time == "2020-06-01T06:00:00"
+        assert args.save_dir == "/out"
+        assert args.mode == "none"
+
+    def test_rollout_gen2_parser_accepts_minimal_forwarded_argv(self, monkeypatch):
+        from credit.applications.rollout_gen2 import _parse_args
+
+        args = _parse_args(self._forwarded_argv(monkeypatch, [])[1:])
+        assert args.run_mode is None and args.init_time is None and args.save_dir is None and args.mode is None
+
+    def test_rollout_gen2_parser_normalizes_init_time(self):
+        from credit.applications.rollout_gen2 import _parse_args
+
+        assert _parse_args(["-c", "cfg.yml", "--init-time", "2020-06-01T06+00:00"]).init_time == "2020-06-01T06:00:00"
+        with pytest.raises(SystemExit):
+            _parse_args(["-c", "cfg.yml", "--init-time", "2020-06-01T00-07:00"])
+
+    def test_rollout_gen2_parser_rejects_batch_with_init_time(self, capsys):
+        from credit.applications.rollout_gen2 import _parse_args
+
+        with pytest.raises(SystemExit):
+            _parse_args(["-c", "cfg.yml", "--run-mode", "batch", "--init-time", "2020-06-01T00"])
+        assert "conflicts with --run-mode batch" in capsys.readouterr().err
+
+    def test_cli_parser_does_not_import_pandas(self):
+        """``credit --help`` / ``credit check`` should not pay for a pandas import."""
+        import subprocess
+
+        code = "import sys, credit.cli._parser; print('pandas' in sys.modules)"
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+        assert out.strip() == "False"
 
     def test_realtime_required_init_time(self):
         parser = _build_parser()
@@ -1255,7 +1350,7 @@ class TestConvertAutoTransform:
                 "y",
                 # cluster, account, conda, walltime, job_name
                 "derecho",
-                "NAML0001",
+                "TEST0000",
                 "credit-env",
                 "12:00:00",
                 "credit_gen2",
@@ -1288,7 +1383,7 @@ class TestConvertAutoTransform:
                 "0.9999",
                 "y",
                 "derecho",
-                "NAML0001",
+                "TEST0000",
                 "credit-env",
                 "12:00:00",
                 "credit_gen2",
@@ -1332,7 +1427,7 @@ class TestConvertAutoTransform:
                 "y",
                 "4",  # keep ensemble, size
                 "derecho",
-                "NAML0001",
+                "TEST0000",
                 "credit-env",
                 "12:00:00",
                 "credit_gen2",
@@ -1369,7 +1464,7 @@ class TestConvertAutoTransform:
                 "n",  # EMA + no TensorBoard
                 "n",  # do NOT keep ensemble
                 "derecho",
-                "NAML0001",
+                "TEST0000",
                 "credit-env",
                 "12:00:00",
                 "credit_gen2",
@@ -1398,7 +1493,7 @@ class TestConvertAutoTransform:
                 "0.9999",
                 "y",
                 "derecho",
-                "NAML0001",
+                "TEST0000",
                 "credit-env",
                 "12:00:00",
                 "credit_gen2",
@@ -1567,8 +1662,8 @@ class TestResolvePbsOptsEnv:
         r = _resolve_pbs_opts(args, {})
         assert r.account == "ENV_ACCOUNT"
 
-    def test_ultimate_fallback_naml0001(self, monkeypatch):
-        # Remove PBS_ACCOUNT if set
+    def test_missing_account_exits(self, monkeypatch, capsys):
+        # No flag, no pbs.project, no $PBS_ACCOUNT: there is no built-in account to fall back to.
         monkeypatch.delenv("PBS_ACCOUNT", raising=False)
         args = argparse.Namespace(
             cluster="casper",
@@ -1582,11 +1677,29 @@ class TestResolvePbsOptsEnv:
             gpu_type=None,
             conda_env=None,
         )
-        r = _resolve_pbs_opts(args, {})
-        assert r.account == "NAML0001"
+        with pytest.raises(SystemExit):
+            _resolve_pbs_opts(args, {})
+        assert "PBS_ACCOUNT" in capsys.readouterr().err
+
+    def test_empty_env_account_treated_as_unset(self, monkeypatch):
+        monkeypatch.setenv("PBS_ACCOUNT", "")
+        args = argparse.Namespace(
+            cluster="casper",
+            account=None,
+            walltime=None,
+            gpus=None,
+            nodes=None,
+            cpus=None,
+            mem=None,
+            queue=None,
+            gpu_type=None,
+            conda_env=None,
+        )
+        with pytest.raises(SystemExit):
+            _resolve_pbs_opts(args, {})
 
     def test_all_none_uses_hardcoded_defaults(self, monkeypatch):
-        """All fields None + empty pbs_cfg → _first() returns None path is exercised."""
+        """All CLI fields None and no pbs_cfg settings except the account → cluster defaults fill the rest."""
         monkeypatch.delenv("PBS_ACCOUNT", raising=False)
         args = argparse.Namespace(
             cluster="casper",
@@ -1600,7 +1713,7 @@ class TestResolvePbsOptsEnv:
             gpu_type=None,
             conda_env=None,
         )
-        r = _resolve_pbs_opts(args, {})
+        r = _resolve_pbs_opts(args, {"project": "TEST_ACCOUNT"})
         # gpu_type has no Casper default — unset means "any NVIDIA GPGPU"
         assert r.gpu_type is None
         assert r.walltime == "12:00:00"
@@ -1631,7 +1744,7 @@ class TestConvertCasperPath:
                 "0.9999",  # EMA
                 "n",  # TensorBoard
                 "casper",  # cluster
-                "NAML0001",  # account
+                "TEST0000",  # account
                 "credit-casper",  # conda
                 "04:00:00",  # walltime
                 "my_job",  # job_name
@@ -1650,6 +1763,31 @@ class TestConvertCasperPath:
         with open(out_path) as f:
             result = yaml.safe_load(f)
         assert result["pbs"]["queue"] == "casper"
+        assert result["pbs"]["project"] == "TEST0000"
+
+    @pytest.mark.parametrize("env_account", [None, "ENV_ACCOUNT"])
+    def test_blank_account_is_omitted(self, tmp_path, monkeypatch, env_account):
+        # Like `credit begin`: a blank answer leaves the key out so $PBS_ACCOUNT applies at submit time.
+        if env_account:
+            monkeypatch.setenv("PBS_ACCOUNT", env_account)
+        else:
+            monkeypatch.delenv("PBS_ACCOUNT", raising=False)
+        conf = {
+            "trainer": {"type": "era5"},
+            "data": {"forecast_len": 0, "valid_forecast_len": 0},
+            "loss": {"training_loss": "mse"},
+        }
+        p = tmp_path / "v1.yml"
+        p.write_text(yaml.dump(conf))
+        out_path = str(tmp_path / "v2.yml")
+        answers = iter(["y", "0.9999", "n", "casper", "", "credit-casper", "04:00:00", "my_job"])
+        # Remaining prompts (gpus, cpus, ...) take their defaults; the last one is the output path.
+        monkeypatch.setattr("builtins.input", lambda _: next(answers, ""))
+        cli._convert(argparse.Namespace(config=str(p), output=out_path))
+
+        with open(out_path) as f:
+            result = yaml.safe_load(f)
+        assert "project" not in result["pbs"] and "account" not in result["pbs"]
 
 
 # ===========================================================================
@@ -2038,3 +2176,33 @@ class TestArcoLevels:
         self._answers(monkeypatch, "0", "138", "ten", "1,x", " , ", "all")
         assert self._arco_levels() == list(range(1, 138))
         assert capsys.readouterr().out.count("between 1 and 137") == 5
+
+
+# ===========================================================================
+# Account handling for SLURM and the job plan (issue #486)
+# ===========================================================================
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_slurm_blank_cli_account_falls_through(monkeypatch, blank):
+    from credit.cli._submit import _resolve_slurm_opts
+
+    monkeypatch.setenv("SLURM_ACCOUNT", "m0000_g")
+    fields = ("walltime", "gpus", "nodes", "cpus", "mem", "queue", "gpu_type", "conda_env")
+    args = argparse.Namespace(cluster="perlmutter", account=blank, **dict.fromkeys(fields))
+    assert _resolve_slurm_opts(args, {}).account == "m0000_g"
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "account", "expected"),
+    [
+        ("pbs", "ABCD0001", "ABCD0001"),
+        ("slurm", "m0000_g", "m0000_g"),
+        ("slurm", None, "default allocation"),  # used to print "None"
+        ("pbs", None, "<UNSET>"),
+    ],
+)
+def test_job_plan_account_label(scheduler, account, expected):
+    from credit.cli._submit import _account_label
+
+    assert expected in _account_label(argparse.Namespace(scheduler=scheduler, account=account))

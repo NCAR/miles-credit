@@ -1,3 +1,10 @@
+# The unet model lives in credit-zoo: pip install git+https://github.com/NCAR/credit-zoo.git
+custom_objects:
+  unet:
+    object_type: model
+    module_path: credit_zoo.models.unet.unet
+    module_name: SegmentationModel
+
 save_loc: "/glade/work/$USER/repos/global/miles-credit/results/unet/"
 seed: 1000
 
@@ -128,7 +135,7 @@ visualization:
 
 # pbs: #derecho
 #     conda: "holodec"
-#     project: "NAML0001"
+#     project: YOUR_ACCOUNT
 #     job_name: "holodec"
 #     walltime: "01:00:00"
 #     nodes: 1
@@ -146,5 +153,5 @@ pbs: # casper
     mem: '32GB'
     walltime: '00:15:00'
     gpu_type: 'a100'
-    project: 'NAML0001'
+    # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
     queue: 'casper'
