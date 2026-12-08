@@ -423,6 +423,20 @@ save_metric_vars: True
 
 ---
 
+### Spectral-Norm Guard
+
+```yaml
+sn_guard: {enabled: true, min_norm: 0.5, reinit_iters: 20, warn_first: 3, warn_every: 100}
+```
+
+- Applies only to models with `use_spectral_norm: true`; on by default. `sn_guard: false` turns it off.
+- Keeps each spectral-norm module's power-iteration vectors from collapsing to zero, and repairs degenerate ones
+  loaded from a checkpoint. Counts go to `training_log.csv` as `train_sn_recoveries` / `train_sn_reinits`.
+- `min_norm` must be between 0 and 1, `reinit_iters` and `warn_first` at least 0, `warn_every` at least 1. Unknown
+  keys are rejected. See [Training](Training.md#spectral-norm-guard-sn_guard) for details.
+
+---
+
 ### Learning Rate Updates  
 
 ```yaml
@@ -903,6 +917,8 @@ post_conf:
 SKEBS introduces **stochastic perturbations** to correct **underdispersed forecasts** in weather models.  
 
 Based on [Berner, J., Shutts, G. J., Leutbecher, M., & Palmer, T. N. (2009). A spectral stochastic kinetic energy backscatter scheme and its impact on flow-dependent predictability in the ECMWF ensemble prediction system. Journal of the Atmospheric Sciences, 66(3), 603-626. ](https://journals.ametsoc.org/view/journals/atsc/66/3/2008jas2677.1.xml)
+
+SKEBS needs the optional `spectral` extra: `pip install "miles-credit[spectral]"`.
 
 - **`True`** → Enables **kinetic energy backscatter corrections** (experimental).  
 - **`False`** → Disables SKEBS.  

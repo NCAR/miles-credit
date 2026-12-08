@@ -34,7 +34,6 @@ from credit.cli import (
     _find_torchrun,
     _resolve_torchrun,
     _is_ncar_system,
-    _build_channel_map,
     _agent_read_file,
     _agent_list_files,
     _agent_bash,
@@ -850,67 +849,6 @@ class TestIsNcarSystem:
 
         monkeypatch.setattr(socket, "gethostname", lambda: "crlogin01")
         assert _is_ncar_system() is True
-
-
-# ===========================================================================
-# TestBuildChannelMap
-# ===========================================================================
-
-
-class TestBuildChannelMap:
-    """Tests for _build_channel_map."""
-
-    def _minimal_conf(self, vars_3d, vars_2d_prog, vars_2d_diag, n_levels=3):
-        return {
-            "data": {
-                "source": {
-                    "ERA5": {
-                        "levels": list(range(n_levels)),
-                        "variables": {
-                            "prognostic": {
-                                "vars_3D": vars_3d,
-                                "vars_2D": vars_2d_prog,
-                            },
-                            "diagnostic": {
-                                "vars_2D": vars_2d_diag,
-                            },
-                        },
-                    }
-                }
-            }
-        }
-
-    def test_3d_vars_span_n_levels(self):
-        conf = self._minimal_conf(["U", "V"], [], [], n_levels=4)
-        cmap = _build_channel_map(conf)
-        assert len(cmap["U"]) == 4
-        assert len(cmap["V"]) == 4
-
-    def test_2d_vars_span_one_channel(self):
-        conf = self._minimal_conf([], ["SP", "T2M"], [], n_levels=3)
-        cmap = _build_channel_map(conf)
-        assert len(cmap["SP"]) == 1
-        assert len(cmap["T2M"]) == 1
-
-    def test_diagnostic_2d_vars_appended(self):
-        conf = self._minimal_conf([], [], ["precip"], n_levels=3)
-        cmap = _build_channel_map(conf)
-        assert "precip" in cmap
-        assert len(cmap["precip"]) == 1
-
-    def test_channel_indices_are_contiguous(self):
-        conf = self._minimal_conf(["U", "V"], ["SP"], ["precip"], n_levels=2)
-        cmap = _build_channel_map(conf)
-        # U: [0,1], V: [2,3], SP: [4], precip: [5]
-        assert cmap["U"] == [0, 1]
-        assert cmap["V"] == [2, 3]
-        assert cmap["SP"] == [4]
-        assert cmap["precip"] == [5]
-
-    def test_empty_conf_returns_empty(self):
-        conf = self._minimal_conf([], [], [], n_levels=5)
-        cmap = _build_channel_map(conf)
-        assert cmap == {}
 
 
 # ===========================================================================

@@ -170,6 +170,15 @@ def test_unknown_model_type_suggests_nearest(conf):
     assert "wxformer" in _text(rep)
 
 
+def test_model_moved_to_credit_zoo_points_at_custom_objects(conf):
+    conf["model"]["type"] = "unet"
+    rep = _run(conf)
+    assert "model.type" in _wheres(rep)
+    text = _text(rep)
+    assert "credit-zoo" in text
+    assert "module_path: credit_zoo.models.unet.unet" in text
+
+
 def test_unknown_dataset_type_suggests_nearest(conf):
     conf["data"]["source"]["ERA5"]["dataset_type"] = "arco_era"
     rep = _run(conf)
@@ -904,6 +913,33 @@ def test_checks_do_not_mutate_the_config(conf):
     assert conf == before
 
 
+def test_plot_denorm_ready_clean_config_is_silent(conf):
+    rep = _run(conf)
+    assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "warning")
+
+
+def test_plot_denorm_is_info_without_inverse_scaler(conf):
+    """Optional plotting flag: a config that trains in normalized space must not fail --strict."""
+    per_step = conf["postblocks"]["per_step"]
+    for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
+        del per_step[name]
+    rep = _run(conf)
+    msgs = [f for f in rep.findings if "credit plot --denorm" in f.message]
+    assert len(msgs) == 1 and msgs[0].severity == "info" and msgs[0].where == "postblocks.per_step", _text(rep, "info")
+
+
+def test_plot_denorm_accepts_era5_normalizer(conf):
+    per_step = conf["postblocks"]["per_step"]
+    for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
+        del per_step[name]
+    conf["preblocks"]["per_step"] = {
+        "norm": {"type": "era5_normalizer", "args": {"mean_path": "/m.nc", "std_path": "/s.nc"}},
+        **conf["preblocks"]["per_step"],
+    }
+    rep = _run(conf)
+    assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "info")
+
+
 @pytest.mark.parametrize(
     ("pbs", "env_account", "severity"),
     [
@@ -1265,3 +1301,22 @@ def test_example_config_has_no_errors(example):
         conf = yaml.safe_load(f)
     rep = _run(conf)
     assert _wheres(rep) == set(), _text(rep)
+
+
+# ---------------------------------------------------------------------------
+# trainer.sn_guard (spectral-norm guard, #576)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, True, False, {}, {"min_norm": 0.25, "warn_every": 10}])
+def test_sn_guard_valid(conf, value):
+    conf["trainer"]["sn_guard"] = value
+    assert "trainer.sn_guard" not in _wheres(_run(conf))
+
+
+def test_sn_guard_typo_and_bad_values(conf):
+    conf["trainer"]["sn_guard"] = {"min_nrom": 0.3, "warn_every": 0}
+    rep = _run(conf)
+    msgs = [f.message for f in rep.findings if f.where == "trainer.sn_guard" and f.severity == "error"]
+    assert any("unknown key 'min_nrom'" in m and "did you mean 'min_norm'" in m for m in msgs)
+    assert any("'warn_every' must be an integer >= 1" in m for m in msgs)

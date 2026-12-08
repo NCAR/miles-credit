@@ -97,6 +97,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--backend", default="nccl", choices=["nccl", "gloo", "mpi"], help="Distributed backend (default: nccl)"
     )
+    p.add_argument(
+        "--from-stats",
+        nargs=2,
+        metavar=("MEAN_NC", "STD_NC"),
+        default=None,
+        help="Build the scalers from existing mean/std NetCDF files (e.g. a gen1 model's) instead of fitting them",
+    )
 
     # ---- train ----
     p = sub.add_parser("train", help="Train a CREDIT v2 model")
@@ -359,7 +366,13 @@ def _build_parser() -> argparse.ArgumentParser:
         """),
     )
     p.add_argument("-c", "--config", required=True, metavar="CONFIG", help="Training config YAML")
-    p.add_argument("--field", nargs="+", required=True, metavar="VAR", help="Variable name(s) to plot")
+    p.add_argument(
+        "--field",
+        nargs="+",
+        required=True,
+        metavar="VAR",
+        help="Variable name(s) to plot: a data.source name, or a full key such as ERA5/prognostic/2d/VAR_2T",
+    )
     p.add_argument("--level", type=int, default=0, metavar="IDX", help="Level index for 3-D variables (default: 0)")
     p.add_argument(
         "--checkpoint", default=None, metavar="PATH", help="Checkpoint file (default: <save_loc>/checkpoint.pt)"
@@ -368,7 +381,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--sample-date", default=None, metavar="YYYY-MM-DDTHH", dest="sample_date", help="Validation sample init time"
     )
     p.add_argument("--output-dir", default=None, metavar="DIR", dest="output_dir", help="Where to save plots")
-    p.add_argument("--denorm", action="store_true", help="Inverse-normalise output to physical units")
+    p.add_argument(
+        "--denorm",
+        action="store_true",
+        help="Show physical units: runs the inverse scaler in postblocks.per_step, or inverts an "
+        "era5_normalizer preblock. Plots the first sample and output time step.",
+    )
 
     # ---- ask ----
     p = sub.add_parser(

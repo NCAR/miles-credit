@@ -73,6 +73,20 @@ cd miles-credit
 uv pip install -e ".[develop]"
 ```
 
+```{note}
+Spherical-harmonic features (the gen1 SKEBS postblock, `spherical` ensemble noise, the pole/diffusion
+filter, and spectral verification) need the optional `spectral` extra, which installs `torch-harmonics`
+and `segmentation-models-pytorch`: `uv pip install "miles-credit[spectral]"`. The `develop` extra
+already includes it.
+
+torch-harmonics 0.9.x wheels each support exactly one torch minor version (0.9.4 needs torch 2.14), and
+0.8.0 is built from source against whatever torch you have. Without a torch pin, pip or uv may
+**replace your installed torch** to fit the newest wheel. To keep your torch, pin it in the same command,
+e.g. `uv pip install "miles-credit[spectral]" "torch==$(python -c 'import torch; print(torch.__version__)')"`.
+Check the result with `python -c "import torch_harmonics"`. The `unet` and `unet_downscaling` models moved to
+[credit-zoo](https://github.com/NCAR/credit-zoo).
+```
+
 :::
 
 ::::
@@ -395,10 +409,13 @@ credit plot -c my_experiment.yml --field VAR_2T --denorm
 credit plot -c my_experiment.yml --field VAR_2T SP VAR_10U --denorm
 
 # Specific pressure level (index into your levels list)
-credit plot -c my_experiment.yml --field U --level 5 --denorm
+credit plot -c my_experiment.yml --field temperature --level 5 --denorm
 ```
 
-Plots are saved to `<save_loc>/plots/`. No GPU required — runs on CPU.
+`--denorm` runs the inverse scaler from your `postblocks.per_step` (or inverts the
+`era5_normalizer` preblock's mean/std files) to show physical units. `--field` takes the variable names from your `data.source` config (use the full key,
+e.g. `ERA5/prognostic/2d/VAR_2T`, if a short name is ambiguous). Plots are saved to
+`<save_loc>/plots/`. No GPU required — runs on CPU.
 
 **What to look for:**
 
@@ -406,7 +423,7 @@ Plots are saved to `<save_loc>/plots/`. No GPU required — runs on CPU.
 |---|---|
 | Recognisable weather patterns after ~10 epochs | Training is going well |
 | Uniform grey prediction | Too few epochs, or LR/normalisation problem |
-| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` preblock (or `mean_path` / `std_path` if using the gen1-style `era5_normalizer`) |
+| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` pre/postblocks (or `mean_path` / `std_path` if using the `era5_normalizer` preblock) |
 | Small smooth difference map | Model is converging correctly |
 
 > **More detail**: `credit plot --help`

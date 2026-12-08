@@ -296,7 +296,7 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
     """Resolve every ``type`` / ``dataset_type`` string against its registry."""
     from credit.datasets.gen_2.multi_source import _SOURCE_REGISTRY
     from credit.losses import _LOSS_REGISTRY
-    from credit.models import _MODEL_REGISTRY
+    from credit.models import _MODEL_REGISTRY, _MOVED_TO_CREDIT_ZOO, _moved_to_credit_zoo_message
     from credit.trainers import _TRAINER_REGISTRY
 
     # The loss section has two spellings: new-style `type:` + `args:`, and the
@@ -315,6 +315,9 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
             rep.error(where, f"'{where}' is not set.", fix=f"Add one of: {', '.join(sorted(registry))}")
         elif where == "trainer.type" and value in _REMOVED_TRAINERS:
             rep.error(where, f"Trainer type '{value}' was removed.", fix=f"Use {_REMOVED_TRAINERS[value]}.")
+        elif where == "model.type" and value in _MOVED_TO_CREDIT_ZOO and value not in registry:
+            msg, _, snippet = _moved_to_credit_zoo_message(value).partition("\n\n")
+            rep.error(where, msg, fix=f"Add to your config:\n{snippet}")
         elif value not in registry:
             rep.error(
                 where,
@@ -965,6 +968,26 @@ def _check_channel_counts(conf: dict, rep: _Report) -> None:
             )
 
 
+def _check_plot_denorm_ready(conf: dict, rep: _Report) -> None:
+    """Note when ``credit plot --denorm`` would have nothing to denormalize with.
+
+    ``--denorm`` needs an inverse ``bridgescaler_transform`` acting on ``y_processed`` or an
+    ``era5_normalizer`` preblock; the rule lives in ``credit.cli._plot._denorm_block_confs`` so the
+    two cannot drift apart. This is INFO, not a warning: ``--denorm`` is an optional quick-look flag,
+    and a config that trains in normalized space is valid, so it must not fail ``--strict``.
+    """
+    from ._plot import _denorm_block_confs
+
+    try:
+        _denorm_block_confs(conf)
+    except ValueError as exc:
+        rep.info(
+            "postblocks.per_step",
+            "`credit plot --denorm` cannot convert model output to physical units (optional; training is unaffected).",
+            fix=str(exc),
+        )
+
+
 def _check_loss_pipeline(conf: dict, rep: _Report) -> None:
     """Check the postblock chain against what BaseLoss needs to score.
 
@@ -1188,6 +1211,17 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
             "gradient_checkpointing is not read by the gen2 trainer; it is ignored.",
             fix="Use trainer.activation_checkpoint (true, or a list of exact block class names).",
         )
+
+    if "sn_guard" in (conf.get("trainer") or {}):
+        from credit.models.spectral_norm_guard import config_errors
+
+        for message in config_errors(conf["trainer"]["sn_guard"]):
+            rep.error(
+                "trainer.sn_guard",
+                message,
+                fix="sn_guard: {enabled: true, min_norm: 0.5, reinit_iters: 20, warn_first: 3, warn_every: 100}\n"
+                "# or sn_guard: false to turn the spectral-norm guard off",
+            )
 
     epochs = _get(conf, "trainer", "epochs")
     num_epoch = _get(conf, "trainer", "num_epoch")
@@ -1742,6 +1776,7 @@ def _run_checks(conf: dict, rep: _Report, deep: bool = False, config_path: str |
             _check_channel_counts,
             _check_model_geometry,
             _check_loss_pipeline,
+            _check_plot_denorm_ready,
             _check_transformed_variance_weights,
             _check_trainer,
             _check_channel_schema,

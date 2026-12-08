@@ -314,6 +314,12 @@ class Attention(nn.Module):
 
         self.register_buffer("rel_pos_indices", rel_pos_indices, persistent=False)
 
+        # the (2 w + 1)^2 relative offsets the positional-bias MLP is evaluated on; built once here instead of
+        # with arange / meshgrid on every forward (an integer buffer, so model.to(dtype) leaves it exact)
+        pos = torch.arange(-window_size, window_size + 1)
+        rel_pos_grid = rearrange(torch.stack(torch.meshgrid(pos, pos, indexing="ij")), "c i j -> (i j) c")
+        self.register_buffer("rel_pos_grid", rel_pos_grid, persistent=False)
+
     def forward(self, x):
         """
         Forward pass of the Attention module.
@@ -324,11 +330,10 @@ class Attention(nn.Module):
         Returns:
             torch.Tensor: Output tensor of the same shape as input.
         """
-        *_, height, width, heads, wsz, device = (
+        *_, height, width, heads, wsz = (
             *x.shape,
             self.heads,
             self.window_size,
-            x.device,
         )
 
         # prenorm
@@ -355,11 +360,7 @@ class Attention(nn.Module):
 
         # add dynamic positional bias
 
-        pos = torch.arange(-wsz, wsz + 1, device=device)
-        rel_pos = torch.stack(torch.meshgrid(pos, pos, indexing="ij"))
-        rel_pos = rearrange(rel_pos, "c i j -> (i j) c")
-        rel_pos = rel_pos.to(x.dtype)
-        biases = self.dpb(rel_pos)
+        biases = self.dpb(self.rel_pos_grid.to(x.dtype))
         rel_pos_bias = biases[self.rel_pos_indices]
 
         sim = sim + rel_pos_bias

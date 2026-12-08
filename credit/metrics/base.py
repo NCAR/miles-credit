@@ -181,6 +181,11 @@ class BaseVariableMetric(nn.Module, ABC):
     #: ``inverse_variance`` over-weights low-variance variables.
     scale_power: int = 2
 
+    #: When True, variables scoring NaN are left out of the aggregate (NaN only if
+    #: every variable is). Set by metrics that are undefined for some inputs, e.g.
+    #: R² for a constant target. Other metrics keep a plain mean so a NaN shows up.
+    skip_nan_variables: bool = False
+
     def __init__(
         self,
         metric_name: str,
@@ -409,7 +414,8 @@ class BaseVariableMetric(nn.Module, ABC):
                 var_scores[var_key] = var_score
                 self.last_var_scores[var_key] = var_score.item()
 
-            aggregate = torch.stack([weights[var_key] * var_scores[var_key] for var_key in var_keys]).mean().item()
+            weighted = torch.stack([weights[var_key] * var_scores[var_key] for var_key in var_keys])
+            aggregate = (weighted.nanmean() if self.skip_nan_variables else weighted.mean()).item()
 
         out = {f"{self.metric_name}/{var_key}": self.last_var_scores[var_key] for var_key in var_keys}
         out[f"{self.metric_name}"] = aggregate

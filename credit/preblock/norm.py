@@ -75,6 +75,25 @@ class ERA5Normalizer(BasePreblock):
             f" (levels={levels})" if levels is not None else "",
         )
 
+    def _stats_for(self, key: str, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Return ``(mean, std)`` shaped to broadcast against *tensor*, or None if *key* has no stats."""
+        # key format: "era5/{field_type}/{dim}/{varname}"
+        varname = key.split("/")[-1]
+        if varname not in self._mean:
+            return None
+
+        mean = self._mean[varname].to(device=tensor.device, dtype=tensor.dtype)
+        std = self._std[varname].to(device=tensor.device, dtype=tensor.dtype).clamp(min=1e-12)
+
+        # mean/std may be scalar (2D var) or 1-D levels vector.
+        # tensor shape: (B, levels_or_1, T, H, W)
+        if mean.dim() == 1 and mean.shape[0] > 1:
+            # Per-level stats: reshape to (1, levels, 1, 1, 1)
+            mean = mean.view(1, -1, 1, 1, 1)
+            std = std.view(1, -1, 1, 1, 1)
+        # else: scalar — broadcasts naturally
+        return mean, std
+
     def _normalize_tensor(self, key: str, tensor: torch.Tensor) -> torch.Tensor:
         """Normalize *tensor* using the variable name extracted from *key*."""
         # Autoregressive Gen2 rollout can feed previous-step predictions back
@@ -84,25 +103,29 @@ class ERA5Normalizer(BasePreblock):
         if tensor.dim() == 5 and tensor.shape[-2] == 1 and tensor.shape[-1] > 1:
             return tensor
 
-        # key format: "era5/{field_type}/{dim}/{varname}"
-        parts = key.split("/")
-        varname = parts[-1] if len(parts) >= 1 else key
-
-        if varname not in self._mean:
+        stats = self._stats_for(key, tensor)
+        if stats is None:
             return tensor  # pass through unchanged
+        mean, std = stats
+        return (tensor - mean) / std
 
-        mean = self._mean[varname].to(device=tensor.device, dtype=tensor.dtype)
-        std = self._std[varname].to(device=tensor.device, dtype=tensor.dtype)
+    def denormalize_tensor(self, key: str, tensor: torch.Tensor) -> torch.Tensor:
+        """Invert the normalization of one variable: ``x * std + mean``.
 
-        # mean/std may be scalar (2D var) or 1-D levels vector.
-        # tensor shape: (B, levels_or_1, T, H, W)
-        if mean.dim() == 1 and mean.shape[0] > 1:
-            # Per-level stats: reshape to (1, levels, 1, 1, 1)
-            mean = mean.view(1, -1, 1, 1, 1)
-            std = std.view(1, -1, 1, 1, 1)
-        # else: scalar — broadcasts naturally
+        Args:
+            key: variable key whose last ``/`` segment names the variable, e.g.
+                ``"ERA5/prognostic/3d/temperature"``.
+            tensor: normalized values shaped ``(B, levels_or_1, T, H, W)``.
 
-        return (tensor - mean) / std.clamp(min=1e-12)
+        Returns:
+            The tensor in physical units, or *tensor* unchanged if the stats file has no entry
+            for the variable (matching how :meth:`forward` passes it through).
+        """
+        stats = self._stats_for(key, tensor)
+        if stats is None:
+            return tensor
+        mean, std = stats
+        return tensor * std + mean
 
     def forward(self, batch: dict) -> dict:
         """Normalize all input/target tensors, returning a new batch dict."""

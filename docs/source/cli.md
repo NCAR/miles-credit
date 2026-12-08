@@ -128,6 +128,31 @@ Your config is also saved as `{save_loc}/model.yml` (with its change history tra
 it if you change the variables, levels, training date range, or any preblock
 that runs before the scaler.
 
+### Reusing existing mean/std files (`--from-stats`)
+
+```bash
+credit preprocess -c my_run.yml --from-stats mean.nc std.nc
+```
+
+Builds each `bridgescaler_transform` preblock's scaler JSON from mean/std NetCDF
+files instead of fitting it on your data, for example the gen1-style statistics a
+released model was trained with.  No data is read, so it runs in seconds on one
+process, and the result transforms exactly like `(x - mean) / std`.  Each block's
+`variables`, `data_types` and `spatial_variables` pick what goes in its file, as
+they would for a fit.  Variables are matched by short name (`T` for
+`CESM/prognostic/3d/T`), and the files must hold:
+
+- **3-D variables:** one value per level.  If the files have more levels than
+  the config, the source's `levels` are selected from the files' `level_coord`.
+- **2-D variables:** a single value.
+- **Variables in `spatial_variables`:** one value per gridpoint (per-gridpoint
+  scaling, as CAMulator uses for `PS`).
+
+Every selected variable must be in both files; narrow a block's `variables` to
+leave the others out.  Only `scaler_type: standard` blocks are supported, and a
+block may not follow a `log_transform` / `sqrt_transform`, since the files
+describe the untransformed values.
+
 ---
 
 ## `credit train` — train a model
@@ -271,12 +296,24 @@ version and want to bring it up to the current schema.
 
 ```bash
 credit plot -c my_run.yml --field VAR_2T --denorm
-credit plot -c my_run.yml --field U --level 5 --denorm
+credit plot -c my_run.yml --field temperature --level 5 --denorm
 ```
 
 Loads a checkpoint, runs one forward pass on a validation sample, and produces
 a 3-panel global map (truth | prediction | difference).  Runs on CPU — no GPU
 required.
+
+`--denorm` converts to physical units by running the prediction-side blocks of
+`postblocks.per_step` (`reconstruct`, the inverse `bridgescaler_transform`, and any
+`exp_transform`/`square_transform`); physics fixers and diagnostics are skipped.  A config
+that normalizes with the mean/std `era5_normalizer` preblock instead is inverted directly
+from its `mean_path`/`std_path` files.  With neither, `credit plot --denorm` exits with the
+fix and `credit check` reports it as INFO.  `postblocks.per_step` is also the training chain,
+so adding an inverse scaler there changes what the loss scores (physical units with
+`loss.type: base`); don't add one just to plot.  Without `--denorm` the plot shows normalised
+values.  Each plot shows the first sample and its first output time step.  `--field` takes
+the variable names from your `data.source` config, or a full key such as
+`ERA5/prognostic/2d/VAR_2T`, for any data source and with or without `--denorm`.
 
 **When to use it:** to eyeball whether the model is producing realistic
 weather patterns after a few epochs of training.
