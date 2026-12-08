@@ -13,6 +13,7 @@ from aiwq.products import (
     mslp_cam,
     product_name,
     quintile_probabilities,
+    threshold_date,
     week_start,
     weekly_from_ensemble,
 )
@@ -26,6 +27,18 @@ def test_week_dates_and_names():
     assert week_start(INIT, 4) == pd.Timestamp("2026-11-16")
     assert week_start("2026-10-26", 1) == pd.Timestamp("2026-11-02")  # an init on a Monday starts a week later
     assert product_name("pr", INIT, 3) == "pr_init20261022_forecast20261109-20261115.nc"
+
+
+def test_threshold_date():
+    times = pd.date_range("2025-08-01", "2026-12-31", freq="D")  # the thresholds file
+    assert threshold_date(times, "2026-12-28") == pd.Timestamp("2026-12-28")
+    assert threshold_date(times, "2027-01-04") == pd.Timestamp("2026-01-04")  # same calendar day, nearest year
+    assert threshold_date(times, "2027-11-15") == pd.Timestamp("2026-11-15")
+    assert threshold_date(times, "2028-02-29") == pd.Timestamp("2026-02-28")
+    assert threshold_date(times, "2025-03-02") == pd.Timestamp("2026-03-02")  # before the file starts
+    assert threshold_date(times, "2024-10-07") == pd.Timestamp("2025-10-07")
+    with pytest.raises(ValueError):
+        threshold_date(pd.date_range("2026-01-01", "2026-01-31"), "2027-02-01")
 
 
 def test_mslp_cam():

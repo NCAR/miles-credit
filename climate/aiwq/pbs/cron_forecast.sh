@@ -18,7 +18,6 @@
 # Settings, as environment variables (set them in the crontab line) [default]:
 #   MODEL       ep69 or ep88 [ep69]
 #   QUEUE       [casper@casper-pbs], the form that reaches Casper's PBS server from the cron server
-#   WEEKS       [auto]: the product weeks the quintile thresholds cover
 #   SUBMIT      [1]: send the products to AIWQ; SUBMIT=0 only makes them
 #   DRY_RUN=1   run the checks and print the qsub commands; writes no marker
 #   and everything run_forecast.sh takes (W, ACCOUNT, NOTIFY_EMAIL, NTASK, GPU_TYPE, TF32, CONDA_ENV, ...).
@@ -27,7 +26,6 @@
 set -uo pipefail
 
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || exit 1
-export WEEKS=${WEEKS:-auto} # before paths.sh, which defaults it to "3 4"
 source "$CODE/climate/aiwq/pbs/paths.sh"
 # Pin the env and output dir: a login profile that activates conda base must not change them.
 export CONDA_ENV W

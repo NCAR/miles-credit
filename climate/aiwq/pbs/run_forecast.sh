@@ -26,7 +26,7 @@
 #   BATCH      members per GPU batch [8]
 #   TAG        output sub-directory of the ensemble and products [{model}_tf32, or {model}_fp32 with TF32=off]
 #   CONFIG     model config [climate/aiwq/configs/aiwq_{model}.yml]
-#   WEEKS      product weeks ["3 4"]; "auto" makes the ones the thresholds file covers, warning about the rest
+#   WEEKS      product weeks ["3 4"]
 #   SUBMIT     1 sends the products to AIWQ [0] (team, model and token: aiwq/submit.py; SUBMIT_ENV: pbs/paths.sh)
 #   Input paths (QTOT_RANGE, GEFS_ROOT, LIVE_ROOT, CESM_TEMPLATE, STATICS, THRESHOLDS): see pbs/paths.sh.
 # The code that runs is the checkout holding this script, also when CONDA_ENV is someone else's env.
@@ -109,9 +109,8 @@ fi
 [ ! -e "$W/ensembles/${DAY}_00/$TAG" ] ||
     die "$W/ensembles/${DAY}_00/$TAG already exists: move it away or choose another TAG"
 
-# Checkpoint, scalers, statics and the quintile thresholds for the requested weeks. The last line it prints is
-# WEEKS=<the weeks to make>.
-CHECK=$("$PY" - "$CONFIG" "$INIT" "$WEEKS" "$THRESHOLDS" <<'PY'
+# Checkpoint, scalers, statics and the quintile thresholds.
+"$PY" - "$CONFIG" "$INIT" "$WEEKS" "$THRESHOLDS" <<'PY' || exit 1
 import os
 import sys
 
@@ -119,11 +118,10 @@ import pandas as pd
 import xarray as xr
 import yaml
 
-from aiwq.products import week_start
+from aiwq.products import threshold_date, week_start
 
 config, init, weeks, thresholds = sys.argv[1], pd.Timestamp(sys.argv[2]), sys.argv[3], sys.argv[4]
-auto = weeks == "auto"
-weeks = [3, 4] if auto else [int(w) for w in weeks.split()]
+weeks = [int(w) for w in weeks.split()]
 with open(config) as f:
     conf = yaml.safe_load(f)
 
@@ -149,20 +147,12 @@ try:
         times = pd.DatetimeIndex(cut.indexes["time"])
 except OSError as err:
     sys.exit(f"run_forecast: cannot read the quintile thresholds {thresholds}: {err}")
-covered = [w for w in weeks if week_start(init, w) in times]
-missing = [f"week {w} ({week_start(init, w):%Y-%m-%d})" for w in weeks if w not in covered]
-if missing and not (auto and covered):
-    sys.exit(
-        f"run_forecast: the quintile thresholds end on {times[-1]:%Y-%m-%d}, so there are none for "
-        f"{', '.join(missing)}. Set WEEKS to the weeks they cover (e.g. WEEKS=3)."
-    )
-if missing:
-    print(f"  WARNING  the quintile thresholds end on {times[-1]:%Y-%m-%d}: no products for {', '.join(missing)}")
-print("WEEKS=" + " ".join(str(w) for w in covered))
+for w in weeks:
+    start = week_start(init, w)
+    used = threshold_date(times, start)
+    if used != start:
+        print(f"  NOTE     week {w} ({start:%Y-%m-%d}) uses the thresholds of {used:%Y-%m-%d}; the file ends {times[-1]:%Y-%m-%d}")
 PY
-) || exit 1
-grep -v '^WEEKS=' <<<"$CHECK" || true
-WEEKS=$(sed -n 's/^WEEKS=//p' <<<"$CHECK")
 echo "  weeks    $WEEKS"
 echo "  AIWQ     $([ "$SUBMIT" = 1 ] && echo "sent by a fourth job" || echo "not sent (SUBMIT=1 sends it)")"
 

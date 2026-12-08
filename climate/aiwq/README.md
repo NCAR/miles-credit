@@ -43,8 +43,11 @@ Limits:
 - The GEFS tiles come from NOAA's public bucket (`gs://gfs-ensemble-forecast-system`, no login), which posts each
   00Z init at about 04 UTC and keeps old inits. Before then the script stops with "0 of 403 files on the bucket". To
   use the live job's copy instead, set `GEFS_ROOT=/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS`.
-- The CESM quintile thresholds end on 2026-12-31. For later weeks the script stops and asks for `WEEKS=3` (or a newer
-  thresholds file through `THRESHOLDS=...`).
+- The quintile thresholds (`THRESHOLDS`: the 20th-80th percentile cut-offs of weekly tas, pr and mslp in a 20-year
+  CESM climatology, which turn the ensemble into AIWQ's five probabilities) cover 2025-08-01 to 2026-12-31. A week
+  outside that uses the same calendar day of the nearest covered year (`aiwq.products.threshold_date`; year-to-year
+  changes are about 4% of a category's width), and `run_forecast.sh` prints a NOTE when it does. The CESM years needed
+  to compute proper 2027 thresholds are purged from scratch.
 - The model weights, Qtot clip ranges and thresholds are read from other users' directories (see `pbs/paths.sh` and
   `save_loc` in `configs/`). Some are on scratch and can be purged.
 
@@ -73,7 +76,7 @@ Casper's login nodes don't allow `crontab`; NCAR runs cron jobs on `cron.hpc.uca
 
 Each call looks at the most recent Thursday init. Once all of its GEFS files (31 members x 13) are on NOAA's bucket,
 it runs `run_forecast.sh`, which queues their download first, with `QUEUE=casper@casper-pbs`
-(how the cron server reaches Casper's PBS), `WEEKS=auto` and `SUBMIT=1`, so the products are sent to AIWQ. It
+(how the cron server reaches Casper's PBS) and `SUBMIT=1`, so the products are sent to AIWQ. It
 records the outcome in
 `$W/cron/{YYYYmmdd}_{model}.done` or `.failed`. `.done` means the jobs were queued; whether the upload worked is in the
 `aiwq-submit` job log and the `SUBMITTED_*` file next to the products. Put `SUBMIT=0` in the line to only make the

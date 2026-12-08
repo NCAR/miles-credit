@@ -236,7 +236,7 @@ Data availability:
   - Checked on Casper: the 2026-10-22 forcing rebuilt identically, and a 31 Dec → 1 Jan 2027 window gives continuous CO₂ (433.507 → 433.522 ppm).
 - NaN in selected values now raises. The live 2025 file is NaN except near 31 Dec.
 - With the 2027 file in place, the fallback is no longer needed for 2027 starts; it stays for later years.
-- The thresholds file (`aiwq.20yr.quintiles.weekly.nc`) still ends on 2026-12-31 (checked 2026-12-08). Week 4 of the 2026-12-10 start (4–10 Jan 2027) has no thresholds in it.
+- The thresholds file (`aiwq.20yr.quintiles.weekly.nc`) still ends on 2026-12-31 (checked 2026-12-08). Week 4 of the 2026-12-10 start (4–10 Jan 2027) has no thresholds in it. Gen2 handles this since 2026-12-08: `aiwq.products.threshold_date` uses the same calendar day of the nearest year in the file (2027-01-04 → 2026-01-04; 29 Feb → 28 Feb). The file's 2025 and 2026 values for the same day differ by a median of about 4% of the q20–q80 width (tas 0.04–0.09 K, pr 0.1–0.3 mm/week, mslp 7–28 Pa; 95th percentile 0.4–0.7 K, 2.2–3.6 mm, 131–164 Pa). Proper 2027 thresholds need CESM run years 2007–2026: on kjmayer's scratch 2003–2021 are empty, 2022–2024 absent, and 2026 holds forcing fields only. `WEEKS=auto` is gone; every run makes weeks 3 and 4.
 
 ## Ensemble driver (phase 5, 2026-11-24)
 

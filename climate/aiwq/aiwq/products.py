@@ -5,6 +5,8 @@ notebook ``5_category_edges_weekly.ipynb``): a day ``D`` is the mean (sum for pr
 valid times ``D 06Z .. D+1 00Z`` (``resample(time="D", closed="right")``), and a week is the 7 days starting on its
 Monday (``rolling(7).shift(-6)``), the date the thresholds are labelled by. Week ``k`` of a forecast starts on the
 first Monday after the initialization plus ``7 (k - 1)`` days (AIWQ weeks 3 and 4 are the submitted periods 1, 2).
+The thresholds file covers 2025-08-01 to 2026-12-31; a week outside it uses the same calendar day of the nearest
+year it covers (``threshold_date``).
 
 * ``tas``: weekly mean of ``TREFHT`` (K).
 * ``pr``: weekly sum of ``PRECT`` (m per 6 h in the CAMulator data) x 1000 (mm per week).
@@ -52,6 +54,26 @@ def product_name(variable, init, week):
     start = week_start(init, week)
     end = start + pd.Timedelta(days=6)
     return f"{variable}_init{pd.Timestamp(init):%Y%m%d}_forecast{start:%Y%m%d}-{end:%Y%m%d}.nc"
+
+
+def threshold_date(times, day):
+    """The thresholds' date for a week starting on ``day``: ``day`` itself when the file has it, otherwise the same
+    calendar day (29 Feb as 28 Feb) in the nearest year the file covers, the later one on a tie.
+
+    Each date's thresholds are a 20-year CESM climatology, so they move little from one year to the next: between
+    the file's 2025 and 2026 values for the same day the median shift is about 4% of the 20-80% width (tas 0.04-0.09
+    K, pr 0.1-0.3 mm/week, mslp 7-28 Pa). The source CESM years needed to extend the file are purged.
+    """
+    times = pd.DatetimeIndex(times)
+    day = pd.Timestamp(day).normalize()
+    if day in times:
+        return day
+    month, dom = day.month, 28 if (day.month, day.day) == (2, 29) else day.day
+    for year in sorted(set(times.year), key=lambda y: (abs(y - day.year), -y)):
+        candidate = pd.Timestamp(year=year, month=month, day=dom)
+        if candidate in times:
+            return candidate
+    raise ValueError(f"the thresholds file has no {month:02d}-{dom:02d} in any year")
 
 
 def mslp_cam(ps, t_bottom, p_level, phis):
@@ -166,11 +188,19 @@ def build(weekly, init, out_dir, thresholds=THRESHOLDS):
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     with xr.open_dataset(thresholds) as cut:
+        times = cut.indexes["time"]
         for week, fields in weekly.items():
-            cutoffs = cut.sel(time=week_start(init, week)).load()
+            start = week_start(init, week)
+            used = threshold_date(times, start)
+            if used != start:
+                print(
+                    f"Week {week} ({start:%Y-%m-%d}): thresholds of {used:%Y-%m-%d} (the file ends {times[-1]:%Y-%m-%d})"
+                )
+            cutoffs = cut.sel(time=used).load()
             for variable in VARIABLES:
                 probs = quintile_probabilities(fields[variable].load(), cutoffs[variable])
                 out = regrid_to_aiwq(probs).rename(variable)
+                out.attrs["thresholds_date"] = f"{used:%Y-%m-%d}"
                 path = out_dir / product_name(variable, init, week)
                 out.to_netcdf(path)
                 paths.append(path)
