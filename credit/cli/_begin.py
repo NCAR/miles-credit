@@ -727,7 +727,7 @@ def _build_config(state: dict) -> dict:
         },
         "inference": {
             "run_mode": "batch",
-            "mode": "none" if state["system"] == "local" else "ddp",
+            "mode": _inference_mode(state),
             "save_forecast": os.path.join(state["save_loc"], "rollout"),
             "postblocks": {
                 "per_step": {
@@ -831,7 +831,20 @@ def _model_type() -> str:
     return value
 
 
+def _inference_mode(state: dict) -> str:
+    """``inference.mode`` for the generated config: single-process unless the run is distributed.
+
+    Follows ``trainer.parallelism.data`` rather than always using ``ddp`` off a laptop, so a 1-GPU cluster config
+    can run ``credit rollout`` directly without a launcher (#491). Rollout has no ``fsdp2`` mode, so a distributed
+    training run gets data-parallel ``ddp`` rollout.
+    """
+    if state["system"] == "local" or state["parallelism_data"] == "none":
+        return "none"
+    return "ddp"
+
+
 def _parallelism_data(total_gpus: int = 1) -> str:
+    """Prompt for ``trainer.parallelism.data``; the default is ``none`` for one GPU and ``ddp`` for more (#491)."""
     if sys.platform == "darwin":
         return "none"
     default = "none" if total_gpus <= 1 else "ddp"
