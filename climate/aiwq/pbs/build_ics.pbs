@@ -1,7 +1,8 @@
 #!/bin/bash -l
-# Build the 31 CAM-grid GEFS initial conditions for one init (aiwq.ics) and check them against the live ICs.
+# Build the 31 CAM-grid GEFS initial conditions (aiwq.ics) and the forcing (aiwq.forcing) for one init, then
+# check the ICs against the live pipeline's ICs when those exist.
 #   qsub -v INIT=2026-10-22 climate/aiwq/pbs/build_ics.pbs
-# Reads raw GEFS tiles from the live pipeline's download folder (read only).
+# Reads raw GEFS tiles from the live pipeline's download folder (read only). Paths: see pbs/setup.sh.
 #PBS -N aiwq-build-ics
 #PBS -A NAML0001
 #PBS -q casper
@@ -12,27 +13,31 @@
 
 set -euo pipefail
 : "${INIT:?pass -v INIT=YYYY-MM-DD}"
-module load conda
-conda activate /glade/work/cbecker/conda-envs/credit-aiwq
-cd /glade/work/cbecker/miles-credit-aiwq
-
-W=/glade/derecho/scratch/cbecker/aiwq_gen2
-STATICS=/glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
-DAY=$(date -d "$INIT" +%Y%m%d)
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+source "$CODE/climate/aiwq/pbs/setup.sh"
+GEFS_WEIGHTS=${GEFS_WEIGHTS:-/glade/work/dgagne/camulator_gefs_weights.nc}
+IC_DIR=$W/ics/gefs.$DAY/00
 
 time python -m aiwq.ics --init "$INIT" \
-    --gefs-root /glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS \
+    --gefs-root "$GEFS_ROOT" \
     --out-dir "$W/ics" \
-    --weights /glade/work/dgagne/camulator_gefs_weights.nc \
+    --weights "$GEFS_WEIGHTS" \
     --statics "$STATICS" \
-    --qtot-range "$W/training_ranges/training_range_qtot.nc" \
+    --qtot-range "$QTOT_RANGE" \
     --nprocs 8
 
-python -m aiwq.ic_checks \
-    --new-dir "$W/ics/gefs.$DAY/00" \
-    --old-dir "/glade/derecho/scratch/kjmayer/CREDIT_runs/AIWQ_init/GEFS_CAM/gefs.$DAY/00" \
-    --mean /glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc \
-    --std /glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc \
-    --statics "$STATICS" \
-    --qtot-range "$W/training_ranges/training_range_qtot.nc" \
-    --csv "$W/ics/gefs.$DAY/00/ic_checks.csv"
+mkdir -p "$W/forcing"
+python -m aiwq.forcing --init "$INIT" --ic "$IC_DIR/gefs_cam_c00.nc" \
+    --cesm-template "$CESM_TEMPLATE" --out "$W/forcing/cam_forcing_$DAY.nc"
+
+# Report only: compares against the live ICs and the training statistics, so it is skipped when either is gone
+# (both sit on scratch).
+LIVE_ICS=$LIVE_ROOT/GEFS_CAM/gefs.$DAY/00
+MEAN=/glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+STD=/glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+if [ -f "$LIVE_ICS/gefs_cam_grid_c00.nc" ] && [ -r "$MEAN" ] && [ -r "$STD" ]; then
+    python -m aiwq.ic_checks --new-dir "$IC_DIR" --old-dir "$LIVE_ICS" --mean "$MEAN" --std "$STD" \
+        --statics "$STATICS" --qtot-range "$QTOT_RANGE" --csv "$IC_DIR/ic_checks.csv"
+else
+    echo "IC checks skipped: no live ICs in $LIVE_ICS or no training statistics"
+fi

@@ -11,3 +11,58 @@ pip install -e climate/aiwq
 
 Status, audit findings, decisions and data paths: [AIWQ_GEN2_STATUS.md](AIWQ_GEN2_STATUS.md).
 This package has no submission code and holds no credentials.
+
+## Running a forecast on Casper
+
+From the root of your checkout, on a Casper login node, with a suitable conda env active (see below):
+
+```bash
+DRY_RUN=1 climate/aiwq/pbs/run_forecast.sh 2026-12-03   # checks only; prints the qsub commands
+climate/aiwq/pbs/run_forecast.sh 2026-12-03             # released CAMulator (epoch 69)
+climate/aiwq/pbs/run_forecast.sh 2026-12-03 ep88        # the live pipeline's checkpoint
+```
+
+The script checks every input first, then submits three PBS jobs, each starting only if the one before it succeeded:
+
+| Job | Does | Time |
+|---|---|---|
+| `pbs/build_ics.pbs` | 31 GEFS initial conditions on the CAM grid, and the forcing | ~2 min, CPU |
+| `pbs/ensemble.pbs` | 341 members x 32 days, a job array with one GPU per task | ~40 min on 8 V100s |
+| `pbs/products.pbs` | weeks 3-4 quintile probabilities on the 1.5 degree grid | ~4 min, CPU |
+
+Everything is written under `$W` (default `/glade/derecho/scratch/$USER/aiwq_gen2`): `ics/`, `forcing/`,
+`ensembles/{YYYYmmdd}_00/{tag}/`, `products/{YYYYmmdd}/{tag}/` and `logs/`. `run_forecast.sh --help` lists the settings
+(project `ACCOUNT`, `NTASK`, `GPU_TYPE`, `TF32`, `TAG`, `WEEKS`, ...); input paths are in `pbs/paths.sh`. Nothing is
+sent to AIWQ.
+
+Limits:
+- It needs the raw GEFS tiles that the live AIWQ job downloads on each Thursday init, so it only runs for dates the
+  live job has fetched (and that the scratch purge has not removed).
+- The CESM quintile thresholds end on 2026-12-31. For later weeks the script stops and asks for `WEEKS=3` (or a newer
+  thresholds file through `THRESHOLDS=...`).
+- The model weights, Qtot clip ranges and thresholds are read from other users' directories (see `pbs/paths.sh` and
+  `save_loc` in `configs/`). Some are on scratch and can be purged.
+
+### The conda env
+
+Either activate the existing one (everyone can read it; you can't install into it):
+
+```bash
+module load conda && conda activate /glade/work/cbecker/conda-envs/credit-aiwq
+```
+
+The jobs always run the code of the checkout you start `run_forecast.sh` from, even in someone else's env.
+
+Or build your own, from the root of your checkout (put the conda and pip caches on scratch if your work space is small):
+
+```bash
+module load conda && conda create -y -p <env-path> -c conda-forge python=3.12 esmpy xesmf && conda activate <env-path>
+pip install "torch==2.11.*" --index-url https://download.pytorch.org/whl/cu126
+pip install -e . && pip install --no-deps -e climate/camulator_gen2 -e climate/aiwq
+pip install --no-deps --force-reinstall "torchvision==0.26.0+cu126" --index-url https://download.pytorch.org/whl/cu126
+pip install pytest dask
+```
+
+The torchvision reinstall is needed because `pip install -e .` pulls the PyPI build, which fails at import with
+`operator torchvision::nms does not exist`. Scoring against the AIWQ observations (`aiwq.score`) also needs
+`pip install --no-deps ai_wq_package==3.29`.

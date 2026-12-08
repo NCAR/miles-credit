@@ -1,14 +1,14 @@
 #!/bin/bash -l
 # Full AIWQ ensemble (341 members, 32 days) for one init and model, as a PBS job array with one GPU per task.
 # Members are split evenly across the NTASK array tasks; each task writes
-#   /glade/derecho/scratch/cbecker/aiwq_gen2/ensembles/{YYYYmmdd}_00/{MODEL}_{fp32|tf32}/part_{index:03d}.zarr
+#   $W/ensembles/{YYYYmmdd}_00/{TAG}/part_{index:03d}.zarr    (TAG defaults to {MODEL}_{fp32|tf32})
 #
 #   qsub -J 0-7 -v MODEL=ep69,INIT=2026-10-22,NTASK=8,TF32=off climate/aiwq/pbs/ensemble.pbs
 #
 # TF32 defaults to on (production). Verification runs pass TF32=off (strict FP32, comparable with the gates).
 # V100s are the default (L40s throttle on long runs); override with qsub -l select=...:gpu_type=h100.
-# V100 (FP32; V100s have no TF32): 0.432 s per member-step at batch 8, so 8 tasks take ~45 min.
-# Needs the ICs (pbs/build_ics.pbs) and forcing (python -m aiwq.forcing) for the init.
+# V100 (FP32; V100s have no TF32): 0.39-0.43 s per member-step at batch 8, so 8 tasks take ~40 min.
+# Needs the ICs and forcing (pbs/build_ics.pbs) for the init. Paths: see pbs/setup.sh.
 #PBS -N aiwq-ens
 #PBS -A NAML0001
 #PBS -q casper
@@ -22,15 +22,14 @@ set -euo pipefail
 TF32=${TF32:-on}
 BATCH=${BATCH:-8}
 PRECISION=$([ "$TF32" = on ] && echo tf32 || echo fp32)
-module load conda
-conda activate /glade/work/cbecker/conda-envs/credit-aiwq
-cd /glade/work/cbecker/miles-credit-aiwq
+TAG=${TAG:-${MODEL}_${PRECISION}}
+CONFIG=${CONFIG:-climate/aiwq/configs/aiwq_${MODEL}.yml}
+CODE=${CODE:-/glade/work/cbecker/miles-credit-aiwq}
+source "$CODE/climate/aiwq/pbs/setup.sh"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
-W=/glade/derecho/scratch/cbecker/aiwq_gen2
-DAY=$(date -d "$INIT" +%Y%m%d)
-python -m aiwq.rollout -c climate/aiwq/configs/aiwq_${MODEL}.yml --init "$INIT" \
-    --ic-dir $W/ics/gefs.$DAY/00 --forcing $W/forcing/cam_forcing_$DAY.nc \
-    --out-dir $W/ensembles --qtot-range $W/training_ranges/training_range_qtot.nc \
-    --tag ${MODEL}_${PRECISION} --batch-size $BATCH --tf32 $TF32 \
+python -m aiwq.rollout -c "$CONFIG" --init "$INIT" \
+    --ic-dir "$W/ics/gefs.$DAY/00" --forcing "$W/forcing/cam_forcing_$DAY.nc" \
+    --out-dir "$W/ensembles" --qtot-range "$QTOT_RANGE" \
+    --tag "$TAG" --batch-size "$BATCH" --tf32 "$TF32" \
     --array-index "$PBS_ARRAY_INDEX" --array-size "$NTASK"
