@@ -26,12 +26,12 @@
 set -uo pipefail
 
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || exit 1
+export WEEKS=${WEEKS:-auto} # before paths.sh, which defaults it to "3 4"
 source "$CODE/climate/aiwq/pbs/paths.sh"
 # Pin the env and output dir: a login profile that activates conda base must not change them.
 export CONDA_ENV W
 MODEL=${MODEL:-ep69}
 export QUEUE=${QUEUE:-casper@casper-pbs}
-export WEEKS=${WEEKS:-auto}
 SETTLE_MIN=${SETTLE_MIN:-30}
 DRY_RUN=${DRY_RUN:-0}
 
