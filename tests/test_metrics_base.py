@@ -242,20 +242,52 @@ def test_r2score_independent_of_units(tmp_path, scale):
         assert out[f"r2score/{var_key}"] < 0.5  # noise as large as the signal: no spurious skill
 
 
-def test_r2score_constant_target_finite(tmp_path):
-    """A constant target (ss_tot = 0) gives a finite score: 1 for a perfect forecast, very negative otherwise."""
+@pytest.mark.parametrize("value", [3.0, 0.0])
+def test_r2score_constant_target_is_nan(tmp_path, value):
+    """R² is undefined for a constant target (ss_tot = 0), including an all-zero one: the score is NaN,
+    never ±inf, whether or not the forecast matches."""
     metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
     const = {
-        k: torch.full(shape, 3.0)
+        k: torch.full(shape, value)
         for k, shape in [(VAR_T, (2, N_LEVELS, 1, 4, 5)), (VAR_SP, (2, 1, 1, 4, 5)), (VAR_PRECIP, (2, 1, 1, 4, 5))]
     }
-    perfect = metric({"y_processed": {"ERA5": const}, "y_target_processed": {"ERA5": const}})
-    off = metric(
-        {"y_processed": {"ERA5": {k: v + 1.0 for k, v in const.items()}}, "y_target_processed": {"ERA5": const}}
-    )
+    for offset in (0.0, 1e-3, 1.0, 1e3):
+        pred = {k: v + offset for k, v in const.items()}
+        out = metric({"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": const}})
+        for var_key in metric.var_keys:
+            assert np.isnan(out[f"r2score/{var_key}"]), (value, offset, var_key)
+        assert np.isnan(out["r2score"])  # every variable is constant
+
+
+def test_r2score_aggregate_skips_constant_variable(tmp_path):
+    """One constant-target variable (e.g. dry-region precip) is NaN but leaves the aggregate defined."""
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    pred, target = _make_state_dict()["y_processed"]["ERA5"], _make_state_dict(seed=1)["y_processed"]["ERA5"]
+    target = {**target, VAR_PRECIP: torch.zeros_like(target[VAR_PRECIP])}
+    out = metric({"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": target}})
+    assert np.isnan(out[f"r2score/{VAR_PRECIP}"])
+    others = [out[f"r2score/{k}"] for k in metric.var_keys if k != VAR_PRECIP]
+    assert out["r2score"] == pytest.approx(np.mean(others), rel=1e-6)
+
+
+def test_rmse_aggregate_still_propagates_nan(tmp_path):
+    """Only metrics that opt in skip NaN variables; a NaN RMSE still surfaces in the aggregate."""
+    metric = _make_metric(RMSEMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    state = _make_state_dict()
+    state["y_processed"]["ERA5"][VAR_SP] = torch.full_like(state["y_processed"]["ERA5"][VAR_SP], float("nan"))
+    assert np.isnan(metric(state)["rmse"])
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs Apple-silicon MPS")
+def test_r2score_runs_on_mps(tmp_path):
+    """MPS has no float64; R² must score MPS tensors (it is in DEFAULT_METRIC_TYPES)."""
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    state = _make_state_dict()
+    cpu = metric(state)
+    mps_state = {k: {"ERA5": {v: t.to("mps") for v, t in d["ERA5"].items()}} for k, d in state.items()}
+    out = metric(mps_state)
     for var_key in metric.var_keys:
-        assert perfect[f"r2score/{var_key}"] == pytest.approx(1.0)
-        assert np.isfinite(off[f"r2score/{var_key}"]) and off[f"r2score/{var_key}"] < -1e6
+        assert out[f"r2score/{var_key}"] == pytest.approx(cpu[f"r2score/{var_key}"], abs=1e-5)
 
 
 def test_r2score_perfect_forecast(tmp_path):

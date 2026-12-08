@@ -93,8 +93,14 @@ class R2ScoreMetric(BaseVariableMetric):
     R² = 1 - SS_res / SS_tot, where SS_res is the (latitude-weighted) residual
     sum of squares ``mean(w * (pred - target)²)`` and SS_tot is the
     (latitude-weighted) total sum of squares ``mean(w * (target - mean_w(target))²)``.
-    The score is computed in float64, and the guard against a constant target
-    scales with ``mean(w * target²)``, so R² does not depend on the variable's units.
+    R² does not depend on the variable's units: there is no absolute epsilon in
+    the denominator.
+
+    R² is undefined for a constant target (SS_tot = 0, e.g. an all-zero
+    precipitation or masked field), so the score is NaN when SS_tot is below
+    ``constant_target_rel_var * mean(w * target²)``. The aggregate ``r2score``
+    skips NaN variables, and the trainers average metric columns over the
+    epoch with a NaN-aware mean.
 
     - R² = 1: perfect forecast.
     - R² = 0: forecast is no better than predicting the target mean.
@@ -106,6 +112,13 @@ class R2ScoreMetric(BaseVariableMetric):
     """
 
     scale_power = 0  # already normalized by the target variance
+    skip_nan_variables = True  # a constant-target variable is NaN; leave it out of the aggregate
+
+    #: A target whose total variance is below this fraction of its mean square
+    #: (spread below 1e-5 of its RMS) counts as constant. That is far above the
+    #: float32 rounding in the spatial means, so a constant field is never scored,
+    #: and far below any physically meaningful spread.
+    constant_target_rel_var = 1e-10
 
     def compute_variable(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         # Not used — _score_variable is overridden instead. Provided so the
@@ -114,17 +127,15 @@ class R2ScoreMetric(BaseVariableMetric):
 
     def _score_variable(self, pred: torch.Tensor, target: torch.Tensor, var_key: str | None = None) -> torch.Tensor:
         lat_w = self._lat_w(pred)
-        # float64 so variables in small physical units (e.g. a moisture tendency in kg kg-1 s-1, whose
-        # squared deviations are ~1e-15) keep their precision.
-        pred, target = pred.double(), target.double()
-        w = lat_w.double() if lat_w is not None else 1.0
+        # No float64 cast: MPS has no float64, and float32 resolves ss_tot ~1e-15 (or smaller) without trouble.
+        w = lat_w if lat_w is not None else 1.0
         ss_res = (w * (pred - target) ** 2).mean()
         target_mean = (w * target).mean()
         ss_tot = (w * (target - target_mean) ** 2).mean()
-        # The guard against a constant target is relative to the target's own scale. A fixed absolute epsilon
-        # (formerly 1e-12) swamps ss_tot for small-unit variables and drives R² to ~1 whatever the forecast.
-        eps = torch.finfo(torch.float64).eps * (w * target**2).mean() + torch.finfo(torch.float64).tiny
-        return (1.0 - ss_res / (ss_tot + eps)).float()
+        # The constant-target test is relative to the target's own scale. A fixed absolute epsilon (formerly
+        # 1e-12 in the denominator) swamps ss_tot for small-unit variables and drives R² to ~1 whatever the forecast.
+        varying = ss_tot > self.constant_target_rel_var * (w * target**2).mean()
+        return torch.where(varying, 1.0 - ss_res / ss_tot, torch.full_like(ss_tot, float("nan")))
 
 
 class LogVarianceRatioMetric(BaseVariableMetric):
