@@ -27,7 +27,9 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from ._common import _PBS_DEFAULTS, _PBS_QUEUES, auto_mem, site_default_mem, torchrun_args_error
+from credit.config_paths import resolve_config_paths
+
+from ._common import _PBS_DEFAULTS, _PBS_QUEUES, _nonblank, auto_mem, site_default_mem, torchrun_args_error
 
 # Field types that reach the model as input but are never predicted — together
 # they make up model.input_only_channels.
@@ -44,6 +46,9 @@ _UNIT_POSTBLOCKS = frozenset({"bridgescaler_transform", "exp_transform", "square
 # Lognormal / first-order physical-variance ratio above which an exp_transformed
 # variable's inverse-variance weight is flagged (3x ~ a log variance of 0.9).
 _LOG_VARIANCE_SPREAD_WARN = 3.0
+
+# Model type that measures its channel counts and grid from the data.
+_SIMPLE_MODEL = "wxformer_simple"
 
 _GEN1_TRAINERS = frozenset({"era5", "era5-gen1", "era5-ensemble", "ensemble-gen1"})
 
@@ -223,7 +228,7 @@ def _n_levels_for_source(src_conf: dict, model_levels) -> int | None:
 
 def _load_config(path: str, rep: _Report) -> dict | None:
     if not os.path.isfile(path):
-        rep.error("config", f"File not found: {path}")
+        rep.error("config", f"File not found: {os.path.abspath(path)}")
         return None
     try:
         # FullLoader (not safe_load) matches what train_gen2.py uses, so merge
@@ -291,7 +296,7 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
     """Resolve every ``type`` / ``dataset_type`` string against its registry."""
     from credit.datasets.gen_2.multi_source import _SOURCE_REGISTRY
     from credit.losses import _LOSS_REGISTRY
-    from credit.models import _MODEL_REGISTRY
+    from credit.models import _MODEL_REGISTRY, _MOVED_TO_CREDIT_ZOO, _moved_to_credit_zoo_message
     from credit.trainers import _TRAINER_REGISTRY
 
     # The loss section has two spellings: new-style `type:` + `args:`, and the
@@ -310,6 +315,9 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
             rep.error(where, f"'{where}' is not set.", fix=f"Add one of: {', '.join(sorted(registry))}")
         elif where == "trainer.type" and value in _REMOVED_TRAINERS:
             rep.error(where, f"Trainer type '{value}' was removed.", fix=f"Use {_REMOVED_TRAINERS[value]}.")
+        elif where == "model.type" and value in _MOVED_TO_CREDIT_ZOO and value not in registry:
+            msg, _, snippet = _moved_to_credit_zoo_message(value).partition("\n\n")
+            rep.error(where, msg, fix=f"Add to your config:\n{snippet}")
         elif value not in registry:
             rep.error(
                 where,
@@ -654,9 +662,31 @@ def _check_model(conf: dict, rep: _Report, deep: bool) -> None:
                 )
     if deep:
         try:
-            cls(**mconf)
+            model = cls(**mconf)
+            if getattr(model, "needs_materialize", False):
+                _materialize_for_check(conf, model)
         except Exception as exc:  # noqa: BLE001
             rep.error("model", f"'{mtype}' failed to construct: {type(exc).__name__}: {exc}")
+
+
+def _materialize_for_check(conf: dict, model) -> None:
+    """Build and run a data-sized model on zeros shaped like the configured data.
+
+    The real grid is unknown without reading data, so use the configured
+    ``image_height``/``image_width`` if present, else one padding multiple.
+    """
+    import torch
+
+    shapes = _simple_model_shapes(conf)
+    if shapes is None:
+        return
+    n_in, frames, n_out = shapes
+    mconf = conf.get("model") or {}
+    height = mconf.get("image_height") or model.divisor
+    width = mconf.get("image_width") or model.divisor
+    with torch.no_grad():
+        model.materialize(torch.zeros(1, n_in, frames, height, width), torch.zeros(1, n_out, 1, height, width))
+        model(torch.zeros(1, n_in, frames, height, width))
 
 
 def _check_model_geometry(conf: dict, rep: _Report) -> None:
@@ -668,6 +698,9 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
     opaque reshape error, so it is worth catching here.
     """
     mconf = conf.get("model") or {}
+    if mconf.get("type") == _SIMPLE_MODEL:
+        _check_simple_model_geometry(conf, rep)
+        return
     height, width = mconf.get("image_height"), mconf.get("image_width")
     strides = mconf.get("cross_embed_strides")
     if not strides:
@@ -771,6 +804,82 @@ def _check_model_geometry(conf: dict, rep: _Report) -> None:
     )
 
 
+def _simple_model_shapes(conf: dict) -> tuple[int, int, int] | None:
+    """``(input channels per frame, frames, output channels)`` derived from ``data``.
+
+    Mirrors what ``wxformer_simple`` measures from the first preprocessed batch.
+    """
+    from credit.datasets.gen_2.channel_utils import ChannelSchema
+
+    try:
+        schema = ChannelSchema.from_config(conf)
+    except (KeyError, ValueError):
+        return None  # _check_channel_schema reports why
+    frames = max((e["n_time"] for e in schema.input_layout), default=1)
+    n_in = sum(e["n_levels"] for e in schema.input_layout)
+    n_out = sum(e["n_levels"] for e in schema.target_layout)
+    return n_in, frames, n_out
+
+
+def _check_simple_model_geometry(conf: dict, rep: _Report) -> None:
+    """wxformer_simple: validate the architecture and report what it will measure.
+
+    The grid size is unknown until the first batch, so the useful static facts are
+    whether the architecture constructs at all, which multiple the padded grid must
+    reach, and — when the grid size is known from leftover keys — the padding it
+    will pick.
+    """
+    from credit.models.wxformer.wxformer_simple import DATA_DERIVED_KEYS, WXFormerSimple, resolve_padding
+
+    mconf = {k: v for k, v in (conf.get("model") or {}).items() if k not in ("type", "post_conf")}
+    sources = _get(conf, "data", "source", default={}) or {}
+    levels_used = any(not (src or {}).get("levels") for src in sources.values())
+    legacy = sorted(k for k in mconf if k in DATA_DERIVED_KEYS and not (k == "levels" and levels_used))
+    if legacy:
+        rep.warn(
+            "model",
+            f"wxformer_simple measures {', '.join(legacy)} from the data; these keys are ignored "
+            "(apart from being checked against the data when the model is built).",
+            fix="Delete them from the model block.",
+        )
+    try:
+        model = WXFormerSimple(**{k: v for k, v in mconf.items() if k not in DATA_DERIVED_KEYS})
+    except (TypeError, ValueError) as exc:
+        rep.error("model", str(exc))
+        return
+
+    stages = model.stages
+    rep.info(
+        "model",
+        "wxformer_simple encoder stages: dim "
+        + "/".join(str(s["dim"]) for s in stages)
+        + f", depth {stages[0]['depth']} each, global windows "
+        + "/".join(str(s["global_window_size"]) for s in stages)
+        + f", local window {stages[0]['local_window_size']}, stage-0 kernels {stages[0]['cross_embed_kernel_sizes']} "
+        + f"(later stages {stages[1]['cross_embed_kernel_sizes']}), stride {stages[0]['stride']}.",
+    )
+    shapes = _simple_model_shapes(conf)
+    if shapes:
+        n_in, frames, n_out = shapes
+        rep.info(
+            "model",
+            f"wxformer_simple will measure {n_in} input channel(s) x {frames} frame(s) -> {n_out} output "
+            f"channel(s), and pad the grid to a multiple of {model.divisor}.",
+        )
+    height, width = mconf.get("image_height"), mconf.get("image_width")
+    if isinstance(height, int) and isinstance(width, int):
+        try:
+            pad_lat, pad_lon = resolve_padding(height, width, model.divisor, model.arch["padding"])
+        except ValueError as exc:
+            rep.error("model.padding", str(exc))
+        else:
+            rep.info(
+                "model.padding",
+                f"A {height}x{width} grid will be padded by lat {pad_lat} / lon {pad_lon} to "
+                f"{height + sum(pad_lat)}x{width + sum(pad_lon)}.",
+            )
+
+
 def _first_indivisible_stage(height, width, strides, kernels, global_ws, local_ws):
     """Walk the encoder stages; return the first that a window size cannot tile.
 
@@ -857,6 +966,26 @@ def _check_channel_counts(conf: dict, rep: _Report) -> None:
                 f"model.{key} is {configured} but the config defines {expected} {explanation}.",
                 fix=f"{key}: {expected}",
             )
+
+
+def _check_plot_denorm_ready(conf: dict, rep: _Report) -> None:
+    """Note when ``credit plot --denorm`` would have nothing to denormalize with.
+
+    ``--denorm`` needs an inverse ``bridgescaler_transform`` acting on ``y_processed`` or an
+    ``era5_normalizer`` preblock; the rule lives in ``credit.cli._plot._denorm_block_confs`` so the
+    two cannot drift apart. This is INFO, not a warning: ``--denorm`` is an optional quick-look flag,
+    and a config that trains in normalized space is valid, so it must not fail ``--strict``.
+    """
+    from ._plot import _denorm_block_confs
+
+    try:
+        _denorm_block_confs(conf)
+    except ValueError as exc:
+        rep.info(
+            "postblocks.per_step",
+            "`credit plot --denorm` cannot convert model output to physical units (optional; training is unaffected).",
+            fix=str(exc),
+        )
 
 
 def _check_loss_pipeline(conf: dict, rep: _Report) -> None:
@@ -1006,6 +1135,7 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
             "cosine-annealing": ("torch.optim.lr_scheduler", "CosineAnnealingLR"),
             "cosine-annealing-restarts": ("credit.scheduler", "CosineAnnealingWarmupRestarts"),
             "linear-warmup-cosine": ("credit.scheduler", "LinearWarmupCosineScheduler"),
+            "warmup-stable-decay": ("credit.scheduler", "WarmupStableDecayScheduler"),
         }
         if stype not in builders:
             rep.error(
@@ -1027,6 +1157,16 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
                     f"'{stype}' does not accept {unknown}.",
                     fix=f"Accepted: {', '.join(p for p in _accepted_params(cls) if p != 'optimizer')}",
                 )
+            else:
+                # Build it on a throwaway optimizer so value errors (missing arguments, bad orderings or
+                # choices) are reported now rather than at job start.
+                import torch
+
+                dummy = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=1.0)
+                try:
+                    cls(dummy, **sched)
+                except (TypeError, ValueError, ZeroDivisionError) as exc:
+                    rep.error("trainer.scheduler", f"'{stype}' cannot be built from these arguments: {exc}")
 
     grad_max_norm = _get(conf, "trainer", "grad_max_norm", default=0.0)
     if grad_max_norm == "dynamic":
@@ -1105,10 +1245,10 @@ def _check_paths(conf: dict, rep: _Report) -> None:
         if os.path.exists(expanded):
             continue
         if "scaler" in where:
-            rep.warn(
+            rep.info(
                 where,
-                f"Scaler file does not exist yet: {expanded}",
-                fix="Run `credit preprocess -c <config>` to fit it before training.",
+                f"Scaler file not found yet: {expanded}",
+                fix="If you've just set up this config, run `credit preprocess -c <config>` to create it before training.",
             )
         else:
             rep.error(where, f"File not found: {expanded}")
@@ -1405,9 +1545,50 @@ def _check_deep_loads(conf: dict, rep: _Report) -> None:
         )
 
 
+def _check_account(conf: dict, pbs: dict, rep: _Report) -> None:
+    """Report which account `credit submit` will charge, or that none resolves."""
+    # Perlmutter blocks (written by `credit begin` under pbs:) carry SLURM-only keys.
+    slurm = "slurm" in conf or any(k in pbs for k in ("constraint", "qos", "partition"))
+    env_var = "SLURM_ACCOUNT" if slurm else "PBS_ACCOUNT"
+    env_account = _nonblank(os.environ.get(env_var))
+    account = _nonblank(pbs.get("project")) or _nonblank(pbs.get("account"))
+    if account:
+        if env_account and env_account != account:
+            rep.info(
+                "pbs.project",
+                f"'{account}' overrides ${env_var} ({env_account}); `credit submit` will charge '{account}'.",
+                fix=f"Delete pbs.project to charge ${env_var} instead.",
+            )
+    elif env_account:
+        rep.info("pbs.project", f"Unset; `credit submit` will charge ${env_var} ({env_account}).")
+    elif slurm:
+        rep.info(
+            "pbs.project",
+            "No SLURM account; jobs will charge your default allocation.",
+            fix="project: <YOUR_ACCOUNT>   # or export SLURM_ACCOUNT",
+        )
+    else:
+        rep.warn(
+            "pbs.project",
+            "No PBS account: `credit submit` will fail unless you pass --account or export PBS_ACCOUNT.",
+            fix="project: <YOUR_ACCOUNT>   # or export PBS_ACCOUNT",
+        )
+
+
 def _check_pbs(conf: dict, rep: _Report) -> None:
     pbs = conf.get("pbs") or {}
     if not pbs:
+        # A SLURM-only config (`slurm:` block, no `pbs:`) still needs its account reported;
+        # the queue/gpu_type checks below are PBS-specific.
+        if conf.get("slurm"):
+            _check_account(conf, conf["slurm"], rep)
+        elif not _nonblank(os.environ.get("PBS_ACCOUNT")):
+            # INFO, not WARN: a laptop/workstation config has no pbs: block and never submits.
+            rep.info(
+                "pbs.project",
+                "No pbs: block and $PBS_ACCOUNT is unset; `credit submit` will need --account.",
+                fix="export PBS_ACCOUNT=<YOUR_ACCOUNT>   # or add pbs: {project: <YOUR_ACCOUNT>}",
+            )
         return
     # gpu_type is only used by the Casper template; leaving it unset requests any
     # NVIDIA GPGPU, which is a valid (and usually faster-queuing) choice.
@@ -1437,7 +1618,8 @@ def _check_pbs(conf: dict, rep: _Report) -> None:
                 f"'{name}' is a {targets[0].capitalize()} queue; "
                 f"`credit submit --cluster {targets[0]}` is the matching target.",
             )
-    for key in ("project", "job_name", "walltime", "queue"):
+    _check_account(conf, pbs, rep)
+    for key in ("job_name", "walltime", "queue"):
         if key not in pbs:
             rep.warn(f"pbs.{key}", f"'{key}' is unset; `credit submit` will fall back to a built-in default.")
     if len(targets) == 1:
@@ -1552,10 +1734,19 @@ def _check_torchrun_args(conf: dict, rep: _Report) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
+def _run_checks(conf: dict, rep: _Report, deep: bool = False, config_path: str | None = None) -> None:
+    """Run every check on *conf*. Given *config_path*, relative paths in *conf* are first resolved in place
+    (and warned about), so the existence checks look where the job will."""
     _check_top_level(conf, rep)
     if _detect_generation(conf, rep) == "gen1":
         return
+    if config_path is not None:
+        for where, original, resolved in resolve_config_paths(conf, config_path):
+            rep.warn(
+                where,
+                f"Relative path '{original}' resolves against the config's directory: {resolved}",
+                fix="Use an absolute or $VAR-based path to make it explicit.",
+            )
 
     # Custom classes registered by the config must be importable before any
     # registry lookup, or a valid custom type looks like a typo.
@@ -1574,6 +1765,7 @@ def _run_checks(conf: dict, rep: _Report, deep: bool = False) -> None:
             _check_channel_counts,
             _check_model_geometry,
             _check_loss_pipeline,
+            _check_plot_denorm_ready,
             _check_transformed_variance_weights,
             _check_trainer,
             _check_channel_schema,
@@ -1607,7 +1799,7 @@ def _check(args: argparse.Namespace) -> None:
     rep = _Report(args.config)
     conf = _load_config(args.config, rep)
     if conf is not None:
-        _run_checks(conf, rep, deep=getattr(args, "deep", False))
+        _run_checks(conf, rep, deep=getattr(args, "deep", False), config_path=args.config)
     if getattr(args, "json", False):
         print(json.dumps(rep.to_dict(), indent=2))
     else:

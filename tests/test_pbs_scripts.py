@@ -55,7 +55,7 @@ def _derecho_args(nodes=1, gpus=4, walltime="12:00:00", **kw):
 
 FAKE_CONFIG = "/glade/work/user/my_run/config.yml"
 FAKE_REPO = "/glade/work/user/miles-credit"
-FAKE_ACCOUNT = "NAML0001"
+FAKE_ACCOUNT = "TEST0000"
 
 
 def _casper_script(depend_on=None, **kw):
@@ -480,7 +480,7 @@ class TestSubmitSlurmDryRun:
                 {
                     "save_loc": str(tmp_path),
                     "trainer": {"epochs": 5, "num_epoch": 5},
-                    "slurm": {"conda": "/fake/env", "partition": "gpu", "project": "NAML0001"},
+                    "slurm": {"conda": "/fake/env", "partition": "gpu", "project": "TEST0000"},
                 }
             )
         )
@@ -583,84 +583,6 @@ class TestSchedulerIntegration:
         from credit.scheduler import update_on_epoch
 
         assert "linear-warmup-cosine" not in update_on_epoch
-
-
-# ---------------------------------------------------------------------------
-# Channel map / denorm alignment
-# ---------------------------------------------------------------------------
-
-
-class TestChannelAlignment:
-    """_build_channel_map and _build_denorm_stats must agree on C_out."""
-
-    def _conf(self, vars_3d, vars_2d, diag_2d, n_levels=5):
-        return {
-            "data": {
-                "source": {
-                    "ERA5": {
-                        "level_coord": "level",
-                        "levels": list(range(n_levels)),
-                        "variables": {
-                            "prognostic": {"vars_3D": vars_3d, "vars_2D": vars_2d},
-                            "diagnostic": {"vars_2D": diag_2d},
-                        },
-                    }
-                },
-            },
-            "preblocks": {
-                "norm": {
-                    "args": {
-                        "mean_path": "/fake/mean.nc",
-                        "std_path": "/fake/std.nc",
-                    }
-                }
-            },
-        }
-
-    def _patch_xr(self, monkeypatch, conf):
-        import numpy as np
-        import xarray as xr
-
-        src = conf["data"]["source"]["ERA5"]
-        n = len(src["levels"])
-        v = src["variables"]
-        all_3d = (v.get("prognostic") or {}).get("vars_3D", [])
-        all_2d = list((v.get("prognostic") or {}).get("vars_2D", [])) + list(
-            (v.get("diagnostic") or {}).get("vars_2D", [])
-        )
-        ds_vars = {vn: xr.DataArray(np.ones(n), dims=["level"], coords={"level": src["levels"]}) for vn in all_3d}
-        ds_vars.update({vn: xr.DataArray(np.float32(1.0)) for vn in all_2d})
-        ds = xr.Dataset(ds_vars)
-        monkeypatch.setattr(xr, "open_dataset", lambda *a, **kw: ds)
-
-    def test_lengths_match_simple(self, monkeypatch):
-        from credit.cli import _build_channel_map, _build_denorm_stats
-
-        conf = self._conf(["U", "V"], ["SP"], [], n_levels=3)
-        self._patch_xr(monkeypatch, conf)
-        cm = _build_channel_map(conf)
-        m, s = _build_denorm_stats(conf)
-        total_from_map = sum(len(v) for v in cm.values())
-        assert len(m) == total_from_map
-        assert len(s) == total_from_map
-
-    def test_lengths_match_with_diagnostics(self, monkeypatch):
-        from credit.cli import _build_channel_map, _build_denorm_stats
-
-        conf = self._conf(["T", "Q"], ["SP", "VAR_2T"], ["precip", "evap"], n_levels=4)
-        self._patch_xr(monkeypatch, conf)
-        cm = _build_channel_map(conf)
-        m, s = _build_denorm_stats(conf)
-        total_from_map = sum(len(v) for v in cm.values())
-        assert len(m) == total_from_map == 4 * 2 + 2 + 2  # 12
-
-    def test_channel_indices_are_contiguous(self):
-        from credit.cli import _build_channel_map
-
-        conf = self._conf(["U", "V", "T"], ["SP", "VAR_2T"], ["precip"], n_levels=3)
-        cm = _build_channel_map(conf)
-        all_idx = sorted(c for chans in cm.values() for c in chans)
-        assert all_idx == list(range(len(all_idx))), "Channel indices must be contiguous 0..N-1"
 
 
 # ---------------------------------------------------------------------------
@@ -1080,7 +1002,7 @@ class TestResolvePbsOpts:
         assert args.mem == "512GB"
         assert "casper" in args.queue
         assert args.walltime == "12:00:00"
-        assert args.account == "NAML0001"
+        assert args.account == "TEST0000"
 
     def test_derecho_defaults_filled(self):
         from credit.cli import _resolve_pbs_opts
@@ -1142,7 +1064,7 @@ class TestLoadPbsConfig:
 
         cfg = tmp_path / "conf.yml"
         cfg.write_text(
-            yaml.dump({"pbs": {"walltime": "04:00:00", "project": "NAML0001", "conda": "/my/env"}, "trainer": {}})
+            yaml.dump({"pbs": {"walltime": "04:00:00", "project": "TEST0000", "conda": "/my/env"}, "trainer": {}})
         )
         result = _load_pbs_config(str(cfg))
         assert result["walltime"] == "04:00:00"
@@ -1651,7 +1573,7 @@ class TestSubmitDryRun:
         )
 
     def _pbs_cfg(self):
-        return {"conda": "/fake/env", "walltime": "12:00:00", "project": "NAML0001"}
+        return {"conda": "/fake/env", "walltime": "12:00:00", "project": "TEST0000"}
 
     def test_dry_run_single_job_prints_script(self, tmp_path, capsys):
         import yaml

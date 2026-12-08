@@ -1,3 +1,10 @@
+# The unet model lives in credit-zoo: pip install git+https://github.com/NCAR/credit-zoo.git
+custom_objects:
+  unet:
+    object_type: model
+    module_path: credit_zoo.models.unet.unet
+    module_name: SegmentationModel
+
 # --------------------------------------------------------------------------------------------------------------------- #
 # This yaml file configures an hourly state-in-state-out CrossFormer
 # on NSF NCAR HPCs (casper.ucar.edu and derecho.hpc.ucar.edu)
@@ -178,7 +185,7 @@ predict:
 pbs: # casper
     conda: "credit-casper"
     job_name: 'test_1dg_unet'
-    project: 'NAML0001'
+    # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
     nodes: 1
     ncpus: 8
     ngpus: 1
@@ -189,7 +196,7 @@ pbs: # casper
 
 # pbs: #derecho
 #     conda: "credit-derecho"
-#     project: "NAML0001"
+#     project: YOUR_ACCOUNT
 #     job_name: "unet_data"
 #     walltime: "12:00:00"
 #     nodes: 1

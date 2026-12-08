@@ -53,6 +53,8 @@ _WB2_GRIDS = {
     "full": (721, 1440, [90, -90, 721], [0, 359.75, 1440]),
 }
 _WB2_LEVELS = [50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000]
+_MODEL_TYPES = ("wxformer", "wxformer_simple")
+
 _MODEL_LEVELS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 115, 120, 125, 127]
 _SECTION_COMMENTS = {
     "save_loc": "# ---- Experiment output and reproducibility ----",
@@ -764,9 +766,41 @@ def _build_config(state: dict) -> dict:
             },
             **config["preblocks"]["per_step"],
         }
+    if state.get("model_type") == "wxformer_simple":
+        config["model"] = _simple_model_block(config["model"], has_source_levels=bool(state["preset"].get("levels")))
     if state["system"] != "local":
         config["pbs"] = state["pbs"]
     return config
+
+
+def _simple_model_block(wxformer_block: dict, has_source_levels: bool) -> dict:
+    """The wxformer block minus everything wxformer_simple measures from the data.
+
+    ``levels`` stays only when no source lists its levels: the data pipeline then
+    reads the level count from ``model.levels``. The per-stage architecture lists
+    become wxformer_simple's single-number settings (stage widths double from
+    ``dim``, global windows halve from ``global_window_size``, stride is always 2).
+    """
+    from credit.models.wxformer.wxformer_simple import DATA_DERIVED_KEYS
+
+    per_stage = ("dim", "depth", "global_window_size", "cross_embed_kernel_sizes", "cross_embed_strides")
+    block = {"type": "wxformer_simple"}
+    for key, value in wxformer_block.items():
+        if key == "type" or key in per_stage:
+            continue
+        if key in DATA_DERIVED_KEYS and not (key == "levels" and not has_source_levels):
+            continue
+        block[key] = value
+    block.update(
+        {
+            "dim": wxformer_block["dim"][0],
+            "depth": 4,
+            "global_window_size": wxformer_block["global_window_size"][0],
+            "cross_embed_kernel_size": max(wxformer_block["cross_embed_kernel_sizes"][0]),
+        }
+    )
+    block["padding"] = {"mode": "earth"}
+    return block
 
 
 def _quote_data_variable_names(config: dict) -> None:
@@ -790,6 +824,13 @@ def _add_section_comments(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _model_type() -> str:
+    value = _prompt("Model (wxformer, or wxformer_simple to size it from the data)", "wxformer").lower()
+    while value not in _MODEL_TYPES:
+        value = _prompt("Choose wxformer or wxformer_simple", "wxformer").lower()
+    return value
+
+
 def _parallelism_data() -> str:
     if sys.platform == "darwin":
         return "none"
@@ -807,7 +848,6 @@ def _pbs_config(system: str, experiment: str, nodes: int, gpus: int) -> dict:
         defaults = _PBS_DEFAULTS[system]
         result = {
             "conda": env or ("credit-derecho" if system == "derecho" else "credit-casper"),
-            "project": defaults["account"],
             "job_name": experiment,
             "walltime": defaults["walltime"],
             "nodes": nodes,
@@ -816,6 +856,16 @@ def _pbs_config(system: str, experiment: str, nodes: int, gpus: int) -> dict:
             "mem": "auto",  # credit submit sizes it from the config; credit check reports the estimate
             "queue": defaults["queue"],
         }
+        # Only write the account when the user types one. When left out, `credit submit`
+        # falls back to $PBS_ACCOUNT at submit time, which keeps the config portable.
+        env_account = os.environ.get("PBS_ACCOUNT")
+        if env_account:
+            hint = f"PBS account (Enter to use $PBS_ACCOUNT={env_account} at submit time)"
+        else:
+            hint = "PBS project code to charge (Enter to skip; then export PBS_ACCOUNT before submitting)"
+        account = _prompt(hint, "")
+        if account:
+            result["project"] = account
         if system == "casper":
             choices = ["any"] + sorted(t for t in _CASPER_GPU_NODES if t)
             hint = ", ".join(choices)
@@ -827,12 +877,20 @@ def _pbs_config(system: str, experiment: str, nodes: int, gpus: int) -> dict:
         return result
 
     defaults = _SLURM_CLUSTER_DEFAULTS["perlmutter"]
-    account = _prompt("Perlmutter account (include _g for GPU allocations)", "")
+    # Left blank, `credit submit` falls back to $SLURM_ACCOUNT, so don't write an empty key.
+    env_account = os.environ.get("SLURM_ACCOUNT")
+    if env_account:
+        hint = f"Perlmutter account (include _g for GPU allocations; Enter to use $SLURM_ACCOUNT={env_account})"
+    else:
+        print("  $SLURM_ACCOUNT is not set.")
+        hint = "Perlmutter account to charge (include _g for GPU allocations; Enter to use your default allocation)"
+    account = _prompt(hint, "")
     qos = _prompt("Perlmutter QOS", defaults["qos"])
+    result = {"conda": env or "credit"}
+    if account:
+        result["project"] = account
     return {
-        "conda": env or "credit",
-        "account": account,
-        "project": account,
+        **result,
         "job_name": experiment,
         "walltime": defaults["walltime"],
         "nodes": nodes,
@@ -887,6 +945,7 @@ def _collect_state(args: object, system_info: dict) -> tuple[str, dict]:
     start, end, timestep, valid_start, valid_end = _date_range(preset)
     vars_3d = _prompt_list("Prognostic 3D variables", preset["vars_3D"])
     vars_2d = _prompt_list("Prognostic 2D variables", preset["vars_2D"])
+    model_type = _model_type()
     batch_size = _prompt_int("Batch size", 4)
     batches_per_epoch = _prompt_int("Batches per epoch", 5)
     parallelism_data = _parallelism_data()
@@ -910,6 +969,7 @@ def _collect_state(args: object, system_info: dict) -> tuple[str, dict]:
         "valid_end": valid_end,
         "vars_3D": vars_3d,
         "vars_2D": vars_2d,
+        "model_type": model_type,
         "batch_size": batch_size,
         "batches_per_epoch": batches_per_epoch,
         "parallelism_data": parallelism_data,
@@ -977,4 +1037,3 @@ def _begin(args) -> None:
     else:
         print(f"  credit preprocess -c {config_path}")
         print(f"  credit train -c {config_path}")
-    print("  The scaler JSON is created by credit preprocess; its absence during credit check is expected.")
