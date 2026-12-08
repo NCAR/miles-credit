@@ -2,7 +2,7 @@
 """Run train_gen2, but hard-exit every rank right after a given mid-epoch checkpoint.
 
 Simulates a job killed by walltime/preemption at a known point, so the
-multi-rank kill-and-resume check in run_mid_epoch_resume.pbs is deterministic.
+multi-rank kill-and-resume phase of run_smoke.pbs is deterministic.
 
 Usage (same arguments as train_gen2.py, plus --kill-after-batch):
   torchrun --nproc-per-node=2 tests/manual/gen2_parallelism/kill_after_mid_epoch_save.py \

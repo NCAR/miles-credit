@@ -255,60 +255,53 @@ def test_mid_epoch_checkpoint_contents(tmp_path):
     assert not os.path.exists(os.path.join(tmp_path, "checkpoint.pt.tmp"))
 
 
-def test_resume_matches_uninterrupted(tmp_path):
-    ref_model, ref_opt, ref_results = _train_epoch(_conf(tmp_path / "ref"))
+# Trainer overrides per case; "num_workers" goes to the DataLoader instead.
+RESUME_CASES = {
+    "default": {},
+    "ema": {"use_ema": True, "ema_decay": 0.5},
+    # Interval ceil(12 / 3) = 4 is already a multiple of 2, so the last save is at batch 8.
+    "grad_accum": {"grad_accum_every": 2},
+    # The per-epoch lambda step is in the saved scheduler state, so resume must not step again.
+    "lambda": {"scheduler": {"scheduler_type": "lambda"}},
+    # Resume restores the LR in effect at the save, which needs get_last_lr() to work on each scheduler.
+    "cosine-annealing-restarts": {
+        "scheduler": {
+            "scheduler_type": "cosine-annealing-restarts",
+            "first_cycle_steps": 20,
+            "max_lr": 1e-3,
+            "min_lr": 1e-6,
+            "warmup_steps": 4,
+        }
+    },
+    "cosine-annealing": {"scheduler": {"scheduler_type": "cosine-annealing", "T_max": 20}},
+    # The worker seeds differ after resume; a dataset that doesn't sample still matches.
+    "dataloader_workers": {"num_workers": 2},
+}
+
+
+@pytest.mark.parametrize("case", list(RESUME_CASES))
+def test_resume_matches_uninterrupted(tmp_path, case):
+    """Interrupted at the last mid-epoch checkpoint + resumed == one uninterrupted epoch."""
+    overrides = dict(RESUME_CASES[case])
+    num_workers = overrides.pop("num_workers", 0)
+    ref_trainer, ref_opt, ref_results = _train_epoch_with_trainer(_conf(tmp_path / "ref", **overrides), num_workers)
 
     # The full epoch writes mid-epoch checkpoints; the last one (batch 8) is
     # what a job killed during batches 9-12 would leave behind.
-    run_dir = tmp_path / "run"
-    conf = _conf(run_dir, checkpoints_per_epoch=3)
-    _train_epoch(conf)
-
-    resumed_conf = _resume_conf(conf)
-    model, opt, results = _train_epoch(resumed_conf)
-
-    assert resumed_conf["trainer"]["start_epoch"] == 0
-    assert resumed_conf["trainer"]["resume_at_batch"] == 8
-    np.testing.assert_allclose(results["train_loss"], ref_results["train_loss"], rtol=1e-6)
-    assert len(results["train_loss"]) == BATCHES_PER_EPOCH
-    torch.testing.assert_close(model.w, ref_model.w)
-    assert opt.param_groups[0]["lr"] == pytest.approx(ref_opt.param_groups[0]["lr"])
-
-
-def _assert_resume_matches(tmp_path, num_workers=0, **overrides):
-    """Interrupted at the last mid-epoch checkpoint + resumed == one uninterrupted epoch."""
-    ref_trainer, ref_opt, ref_results = _train_epoch_with_trainer(_conf(tmp_path / "ref", **overrides), num_workers)
-
     conf = _conf(tmp_path / "run", checkpoints_per_epoch=3, **overrides)
     _train_epoch(conf, num_workers)
-    trainer, opt, results = _train_epoch_with_trainer(_resume_conf(conf), num_workers)
+    resumed_conf = _resume_conf(conf)
+    trainer, opt, results = _train_epoch_with_trainer(resumed_conf, num_workers)
 
+    assert resumed_conf["trainer"]["start_epoch"] == 0
     assert trainer.resume_at_batch == 8
+    assert len(results["train_loss"]) == BATCHES_PER_EPOCH
     np.testing.assert_allclose(results["train_loss"], ref_results["train_loss"], rtol=1e-6)
     torch.testing.assert_close(trainer.model.w, ref_trainer.model.w)
     assert opt.param_groups[0]["lr"] == pytest.approx(ref_opt.param_groups[0]["lr"])
-    return ref_trainer, trainer
-
-
-def test_resume_with_ema_matches_uninterrupted(tmp_path):
-    ref_trainer, trainer = _assert_resume_matches(tmp_path, use_ema=True, ema_decay=0.5)
-    torch.testing.assert_close(trainer.ema.state_dict(), ref_trainer.ema.state_dict())
-    assert trainer.ema.step == ref_trainer.ema.step
-
-
-def test_resume_with_grad_accum_matches_uninterrupted(tmp_path):
-    # Interval ceil(12 / 3) = 4 is already a multiple of 2, so the last save is at batch 8.
-    _assert_resume_matches(tmp_path, grad_accum_every=2)
-
-
-def test_resume_with_lambda_scheduler_matches_uninterrupted(tmp_path):
-    """The per-epoch lambda step is in the saved scheduler state, so resume must not step again."""
-    _assert_resume_matches(tmp_path, scheduler={"scheduler_type": "lambda"})
-
-
-def test_resume_with_dataloader_workers_matches_uninterrupted(tmp_path):
-    """With num_workers > 0 the worker seeds differ after resume; a dataset that doesn't sample still matches."""
-    _assert_resume_matches(tmp_path, num_workers=2)
+    if ref_trainer.ema is not None:
+        torch.testing.assert_close(trainer.ema.state_dict(), ref_trainer.ema.state_dict())
+        assert trainer.ema.step == ref_trainer.ema.step
 
 
 def test_ema_checkpoint_mismatch_warns(tmp_path, caplog):
@@ -377,19 +370,6 @@ def test_end_of_epoch_checkpoint_resumes_next_epoch(tmp_path):
     assert resumed_conf["trainer"]["resume_at_batch"] == 0
 
 
-def test_resume_restores_optimizer_lr(tmp_path):
-    """Rebuilding the scheduler must not clobber the restored LR (it reset to 0)."""
-    conf = _conf(tmp_path, checkpoints_per_epoch=3)
-    _, optimizer, _ = _train_epoch(conf)
-    saved = torch.load(os.path.join(tmp_path, "checkpoint.pt"), weights_only=True)
-
-    _, _, resumed_opt, _, _ = load_model_states_and_optimizer(
-        _resume_conf(conf), _DropoutScaleModel(), torch.device("cpu")
-    )
-    assert resumed_opt.param_groups[0]["lr"] == pytest.approx(saved["optimizer_state_dict"]["param_groups"][0]["lr"])
-    assert resumed_opt.param_groups[0]["lr"] > 0
-
-
 class _Killed(Exception):
     pass
 
@@ -429,22 +409,3 @@ def test_fit_killed_mid_epoch_resumes_to_same_result(tmp_path):
     torch.testing.assert_close(model.w, ref_model.w)
     assert list(log["epoch"]) == [0, 1]
     np.testing.assert_allclose(log["train_loss"], ref_log["train_loss"], rtol=1e-6)
-
-
-@pytest.mark.parametrize(
-    "scheduler",
-    [
-        {
-            "scheduler_type": "cosine-annealing-restarts",
-            "first_cycle_steps": 20,
-            "max_lr": 1e-3,
-            "min_lr": 1e-6,
-            "warmup_steps": 4,
-        },
-        {"scheduler_type": "cosine-annealing", "T_max": 20},
-    ],
-    ids=lambda s: s["scheduler_type"],
-)
-def test_resume_with_cosine_schedulers_matches_uninterrupted(tmp_path, scheduler):
-    """Resume restores the LR in effect at the save (needs get_last_lr() to work on each scheduler)."""
-    _assert_resume_matches(tmp_path, scheduler=scheduler)

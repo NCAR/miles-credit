@@ -745,28 +745,28 @@ def test_num_epoch_exceeding_epochs_warns(conf):
     assert "trainer.num_epoch" in _wheres(_run(conf), "warning")
 
 
-def test_negative_checkpoints_per_epoch_errors(conf):
-    conf["trainer"]["checkpoints_per_epoch"] = -1
-    assert "trainer.checkpoints_per_epoch" in _wheres(_run(conf), "error")
-
-
-def test_checkpoints_per_epoch_gen2_is_clean(conf):
-    conf["trainer"]["checkpoints_per_epoch"] = 4
+@pytest.mark.parametrize(
+    "value, trainer_updates, severity",
+    [
+        (4, {}, None),
+        (-1, {}, "error"),
+        (True, {}, "error"),  # a bool is not a count
+        (4, {"type": "era5-diffusion"}, "warning"),  # non-gen2 trainers ignore it
+        (4, {"parallelism": None, "mode": "fsdp"}, "error"),  # legacy FSDP refuses to start
+    ],
+    ids=["gen2", "negative", "bool", "non_gen2_trainer", "legacy_fsdp"],
+)
+def test_checkpoints_per_epoch(conf, value, trainer_updates, severity):
+    trainer = conf["trainer"]
+    trainer["checkpoints_per_epoch"] = value
+    for key, val in trainer_updates.items():
+        if val is None:
+            trainer.pop(key, None)
+        else:
+            trainer[key] = val
     rep = _run(conf)
-    assert "trainer.checkpoints_per_epoch" not in _wheres(rep, "error") | _wheres(rep, "warning")
-
-
-def test_checkpoints_per_epoch_non_gen2_trainer_warns(conf):
-    conf["trainer"]["checkpoints_per_epoch"] = 4
-    conf["trainer"]["type"] = "era5-diffusion"
-    assert "trainer.checkpoints_per_epoch" in _wheres(_run(conf), "warning")
-
-
-def test_checkpoints_per_epoch_legacy_fsdp_errors(conf):
-    conf["trainer"]["checkpoints_per_epoch"] = 4
-    conf["trainer"].pop("parallelism", None)
-    conf["trainer"]["mode"] = "fsdp"
-    assert "trainer.checkpoints_per_epoch" in _wheres(_run(conf), "error")
+    flagged = {sev for sev in ("error", "warning") if "trainer.checkpoints_per_epoch" in _wheres(rep, sev)}
+    assert flagged == ({severity} if severity else set())
 
 
 def test_removed_ensemble_gen2_trainer_points_to_ring_crps(conf):
