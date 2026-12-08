@@ -23,6 +23,7 @@ from credit.preblock.scaler import (
     fit_physical_target_stats,
     move_scaler_dict_to_cpu,
     physical_stats_path,
+    scaler_dict_from_stats,
 )
 from credit.run_config import sync_run_config
 from credit.seed import seed_everything
@@ -173,6 +174,75 @@ def _save_physical_stats(all_physical, preblocks, scaler_block_keys):
         )
 
 
+def _scaler_block_keys(preblocks) -> list[str]:
+    """Names of every BridgeScalerTransform preblock, after checking each has its own scaler_path.
+
+    A config may pair a standard-scaled group of variables with a quantile-scaled group,
+    which takes two blocks (scaler_type is one value per block), so collect them all.
+    Each scaler is saved to its own scaler_path (training loads each block's file
+    independently); two blocks sharing a path would overwrite each other, so reject
+    that here. ``credit check`` flags the same condition statically.
+    """
+    keys = [k for k, v in preblocks.items() if isinstance(v, BridgeScalerTransform)]
+    if not keys:
+        raise ValueError("BridgeScalerTransform not found in preblocks.")
+    seen_paths: dict[str, str] = {}
+    for scaler_key in keys:
+        # Normalize aggressively so `~/x.json`, `$HOME/x.json`, and relative
+        # spellings of the same file all collide.
+        path = os.path.realpath(os.path.expanduser(expandvars(preblocks[scaler_key].scaler_path)))
+        if path in seen_paths:
+            raise ValueError(
+                f"BridgeScalerTransform blocks '{seen_paths[path]}' and '{scaler_key}' both write to "
+                f"scaler_path '{path}'. Each scaler preblock must use a distinct scaler_path."
+            )
+        seen_paths[path] = scaler_key
+    return keys
+
+
+def write_scalers_from_stats(conf: dict, mean_path: str, std_path: str) -> list[str]:
+    """Write every scaler preblock's scaler_path from mean/std NetCDF files instead of fitting it.
+
+    For gen1-style statistics files (one mean/std per variable, per level or per gridpoint),
+    such as those shipped with a released gen1 model. No training data is read. Each block
+    must be a standard scaler and must not come after a preblock that changes units (log or
+    sqrt transform): the files hold statistics of the raw values. Returns the paths written.
+    """
+    for path in (mean_path, std_path):
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Statistics file not found: {os.path.abspath(path)}")
+    preblocks = build_preblocks(conf)
+    scaler_keys = _scaler_block_keys(preblocks)
+    block_confs = (conf.get("preblocks") or {}).get("per_step") or {}
+
+    written = []
+    unit_blocks = []
+    for name, block in preblocks.items():
+        if getattr(block, "changes_units", False):
+            unit_blocks.append(name)
+        if name not in scaler_keys:
+            continue
+        scaler_type = ((block_confs.get(name) or {}).get("args") or {}).get("scaler_type", "standard")
+        if scaler_type != "standard":
+            raise ValueError(
+                f"Scaler block '{name}' has scaler_type '{scaler_type}'; --from-stats only builds standard scalers."
+            )
+        if unit_blocks:
+            raise ValueError(
+                f"Scaler block '{name}' comes after {unit_blocks}, which change units, but the statistics "
+                "files describe the raw values. Run `credit preprocess` without --from-stats to fit it."
+            )
+        scaler = scaler_dict_from_stats(conf, block, mean_path, std_path)
+        scaler_path = expandvars(block.scaler_path)
+        os.makedirs(os.path.dirname(os.path.abspath(scaler_path)), exist_ok=True)
+        _backup_existing_file(scaler_path)
+        save_scaler_dict(scaler, scaler_path)
+        logger.info("Wrote scaler for preblock '%s' from %s and %s to %s", name, mean_path, std_path, scaler_path)
+        log_fitted_scalers(scaler, logger)
+        written.append(scaler_path)
+    return written
+
+
 def main():
     # gcsfs/aiohttp leave their async SSL transports open until garbage collection,
     # which triggers a benign "unclosed transport" ResourceWarning from asyncio at
@@ -230,6 +300,14 @@ Examples:
         default=False,
         help="Emit INFO logs from all workers, not just rank 0. Useful for debugging per-worker data issues.",
     )
+    parser.add_argument(
+        "--from-stats",
+        nargs=2,
+        metavar=("MEAN_NC", "STD_NC"),
+        default=None,
+        help="Build each scaler from existing mean/std NetCDF files (e.g. a gen1 model's) instead of fitting "
+        "it on the training data. No data is read; runs in seconds on one process.",
+    )
     args = parser.parse_args()
     args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
     try:
@@ -274,6 +352,12 @@ Examples:
                 "Could not derive channel schema from config (%s); %s not written.", e, DEFAULT_SCHEMA_FILENAME
             )
 
+    if args.from_stats:
+        # No data and no collectives: rank 0 writes the files, any other rank has nothing to do.
+        if rank == 0:
+            write_scalers_from_stats(conf, *(os.path.abspath(p) for p in args.from_stats))
+        return
+
     if args.device is not None:
         device = select_device(local_rank, device=args.device, set_benchmark=True)
     else:
@@ -288,26 +372,7 @@ Examples:
     # Build preblocks and validate the scaler layout *before* touching the dataset,
     # so a config error fails fast without waiting on (network-backed) data loading.
     preblocks = build_preblocks(conf)
-    # Collect *every* scaler block, not just the first: a config may pair a
-    # standard-scaled group of variables with a quantile-scaled group, which
-    # requires two BridgeScalerTransform blocks (scaler_type is one value per block).
-    scaler_block_keys = [k for k, v in preblocks.items() if isinstance(v, BridgeScalerTransform)]
-    if not scaler_block_keys:
-        raise ValueError("BridgeScalerTransform not found in preblocks.")
-    # Each scaler is saved to its own scaler_path (training loads each block's file
-    # independently). Two blocks sharing a path would overwrite each other here, so
-    # reject it early — `credit check` flags the same condition statically.
-    seen_paths: dict[str, str] = {}
-    for scaler_key in scaler_block_keys:
-        # Normalize aggressively so `~/x.json`, `$HOME/x.json`, and relative
-        # spellings of the same file all collide.
-        path = os.path.realpath(os.path.expanduser(expandvars(preblocks[scaler_key].scaler_path)))
-        if path in seen_paths:
-            raise ValueError(
-                f"BridgeScalerTransform blocks '{seen_paths[path]}' and '{scaler_key}' both write to "
-                f"scaler_path '{path}'. Each scaler preblock must use a distinct scaler_path."
-            )
-        seen_paths[path] = scaler_key
+    scaler_block_keys = _scaler_block_keys(preblocks)
     # Log- and sqrt-transformed targets are scored in physical units by BaseLoss and
     # the gen2 metrics, but their scaler only sees transformed values. Fit their exact
     # physical-unit statistics alongside, on the batch as it reaches each such block.
