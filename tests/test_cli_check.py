@@ -745,6 +745,30 @@ def test_num_epoch_exceeding_epochs_warns(conf):
     assert "trainer.num_epoch" in _wheres(_run(conf), "warning")
 
 
+@pytest.mark.parametrize(
+    "value, trainer_updates, severity",
+    [
+        (4, {}, None),
+        (-1, {}, "error"),
+        (True, {}, "error"),  # a bool is not a count
+        (4, {"type": "era5-diffusion"}, "warning"),  # non-gen2 trainers ignore it
+        (4, {"parallelism": None, "mode": "fsdp"}, "error"),  # legacy FSDP refuses to start
+    ],
+    ids=["gen2", "negative", "bool", "non_gen2_trainer", "legacy_fsdp"],
+)
+def test_checkpoints_per_epoch(conf, value, trainer_updates, severity):
+    trainer = conf["trainer"]
+    trainer["checkpoints_per_epoch"] = value
+    for key, val in trainer_updates.items():
+        if val is None:
+            trainer.pop(key, None)
+        else:
+            trainer[key] = val
+    rep = _run(conf)
+    flagged = {sev for sev in ("error", "warning") if "trainer.checkpoints_per_epoch" in _wheres(rep, sev)}
+    assert flagged == ({severity} if severity else set())
+
+
 def test_removed_ensemble_gen2_trainer_points_to_ring_crps(conf):
     conf["trainer"]["type"] = "ensemble-gen2"
     rep = _run(conf)
