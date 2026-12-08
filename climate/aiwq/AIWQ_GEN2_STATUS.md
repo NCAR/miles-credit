@@ -221,8 +221,8 @@ After the fix, 5 ocean points are above 305.3 K (max 305.43 K, warm pool).
 The coast threshold (`coast_tol=0.05`) is conservative. At 0.2, 614 more cells would keep their own GEFS value (about 0.7 K difference).
 
 Data availability:
-- Kirsten's scratch has CESM run years 2000–2002, 2025 and 2026 only; 2003–2021 have been purged.
-- No 2027 file exists. The live pipeline cannot build forecasts that end in 2027 (inits from 2026-12-03).
+- Kirsten's scratch has CESM run years 2000–2002, 2025, 2026 and 2027; 2003–2021 have been purged.
+- The 2027 file appeared on 2026-12-03 (47 variables, all of 2027 at 6 h). Before that no 2027 file existed, so this note used to say that inits from 2026-12-03 would fail. They don't: the live 2026-12-03 init ran with it and submitted on 2026-12-04.
 - `aiwq.forcing` falls back to the latest earlier year (added 2026-11-24, 3bd83691):
   - Only SOLIN, co2vmr_3d and the land mask come from this file.
   - SOLIN changes by ~0.03% a year (2025 vs 2026 on 31 Dec: max 0.41 W/m²).
@@ -230,7 +230,8 @@ Data availability:
   - So the latest year is reused with dates relabelled, and CO₂ is raised by that year's own increase. The substitution is recorded in the file attribute `cesm_year_substitutions`.
   - Checked on Casper: the 2026-10-22 forcing rebuilt identically, and a 31 Dec → 1 Jan 2027 window gives continuous CO₂ (433.507 → 433.522 ppm).
 - NaN in selected values now raises. The live 2025 file is NaN except near 31 Dec.
-- For the live pipeline, the equivalent fix is a full copy of the 2026 zarr (7.5 GB, all 49 variables, since `prepare_init.py` concatenates it with 2026) relabelled to 2027. Whether to place it is for the user or Kirsten.
+- With the 2027 file in place, the fallback is no longer needed for 2027 starts; it stays for later years.
+- The thresholds file (`aiwq.20yr.quintiles.weekly.nc`) still ends on 2026-12-31 (checked 2026-12-08). Week 4 of the 2026-12-10 start (4–10 Jan 2027) has no thresholds in it.
 
 ## Ensemble driver (phase 5, 2026-11-24)
 
