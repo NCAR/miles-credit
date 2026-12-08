@@ -214,8 +214,14 @@ def main_cli():
             m.save_hparams(save_loc)
     m.to(device)
 
-    if conf["trainer"].get("compile", False):
+    from credit.parallel.mesh import parse_parallelism_conf
+    from credit.parallel.regional_compile import apply_regional_compile, parse_compile_conf
+
+    compile_opts = parse_compile_conf(conf["trainer"].get("compile", False))
+    if compile_opts == "whole":
         m = torch.compile(m)
+    elif isinstance(compile_opts, dict) and parse_parallelism_conf(conf)["data"] != "fsdp2":
+        apply_regional_compile(m, compile_opts)  # under fsdp2, apply_fsdp2 compiles after activation checkpointing
 
     model = distributed_model_wrapper_gen2(conf, m, device)
 
