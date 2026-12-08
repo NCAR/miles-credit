@@ -104,6 +104,7 @@ Found on `main` but not used by this pipeline (commit if wanted):
 - pip reports missing optional dependencies for marimo, fastapi and herbie-data. This pipeline uses none of them.
 - Put the conda and pip caches under `/glade/derecho/scratch/cbecker/aiwq_gen2/`, because `/glade/work/cbecker` is 92% full.
 - One-command run (2026-12-08): `climate/aiwq/pbs/run_forecast.sh INIT [ep69|ep88]` checks the inputs and submits `build_ics.pbs` (ICs, then the forcing) → `ensemble.pbs` → `products.pbs` chained with `afterok`. The three job scripts take their paths from `pbs/paths.sh` (defaults: the setup above, outputs in `/glade/derecho/scratch/$USER/aiwq_gen2`), so a colleague can run it with their own output dir, project and env. Usage is in the package README.
+- Weekly cron (2026-12-08): `climate/aiwq/pbs/cron_forecast.sh`, for NCAR's cron server (`crontab` is not allowed on Casper login nodes). Hourly on Thursdays and Fridays it waits for the live job's GEFS download (403 files, quiet for 30 min, size stable), then runs `run_forecast.sh` with `QUEUE=casper@casper-pbs` and `WEEKS=auto`, once per init (markers in `$W/cron/`). Tested on Casper in a bare environment with dry runs (waiting, complete, marker, lock, failure); the input checks need 128 MB without `conda activate`, inside the cron server's 1 GB limit. Not yet installed in a crontab.
 
 ## Progress
 

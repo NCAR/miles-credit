@@ -43,6 +43,32 @@ Limits:
 - The model weights, Qtot clip ranges and thresholds are read from other users' directories (see `pbs/paths.sh` and
   `save_loc` in `configs/`). Some are on scratch and can be purged.
 
+### Every week, by cron
+
+Casper's login nodes don't allow `crontab`; NCAR runs cron jobs on `cron.hpc.ucar.edu` (`ssh` there, Duo, then
+`crontab -e`). One line runs `pbs/cron_forecast.sh` at quarter past every hour on Thursdays and Fridays:
+
+```
+15 * * * 4,5 /glade/work/cbecker/miles-credit-aiwq/climate/aiwq/pbs/cron_forecast.sh >> /glade/derecho/scratch/cbecker/aiwq_gen2/logs/cron.log 2>&1
+```
+
+Each call looks at the most recent Thursday init. Once the live job's GEFS download for it is complete (all 31 members
+with their 13 files, and nothing written for 30 minutes), it runs `run_forecast.sh` with `QUEUE=casper@casper-pbs`
+(how the cron server reaches Casper's PBS) and `WEEKS=auto`, and records the outcome in `$W/cron/{YYYYmmdd}_{model}.done`
+or `.failed`. An init is never submitted twice; delete its marker to retry it. Settings go at the front of the line,
+for example `NOTIFY_EMAIL=you@ucar.edu MODEL=ep88 /glade/.../cron_forecast.sh` (`NOTIFY_EMAIL` makes PBS email when a
+job aborts). The log file's directory must exist, because the shell opens it before the script runs.
+
+Try it from a login node first; this goes through every check and prints the `qsub` commands without submitting:
+
+```bash
+DRY_RUN=1 climate/aiwq/pbs/cron_forecast.sh 2026-12-03
+```
+
+Each week uses about 5.3 V100 GPU-hours and adds about 72 GB of ensemble output to `$W`. Submitting to AIWQ and
+scoring are not part of it: submission is the live job's, and scoring needs the observations, which need the team
+token typed in by hand.
+
 ### The conda env
 
 Either activate the existing one (everyone can read it; you can't install into it):
