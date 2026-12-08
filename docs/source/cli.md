@@ -115,15 +115,18 @@ without import or shape errors.
 credit preprocess -c my_run.yml
 ```
 
-Reads your training data and fits a BridgeScaler (standard scaler) JSON file
-that the preblocks, loss, and metrics all reference.  This must run once before
-training; the scaler file is written to `{save_loc}/standard_scaler.json`.
+Reads your training data and fits a BridgeScaler (a standard scaler by default)
+JSON file that the preblocks, loss, and metrics all reference.  This must run
+once before training; the scaler file is written to the `scaler_path` of each
+`bridgescaler_transform` preblock (`credit begin` sets it to
+`{save_loc}/standard_scaler.json`).
 
 Your config is also saved as `{save_loc}/model.yml` (with its change history tracked by git; see
 [Config history in `save_loc`](Training.md)). Git must be installed.
 
-**When to use it:** once, after `credit begin` and before `credit train`.  If
-you change your variable list or level selection, re-run it.
+**When to use it:** once, after `credit begin` and before `credit train`.  Re-run
+it if you change the variables, levels, training date range, or any preblock
+that runs before the scaler.
 
 ---
 
@@ -147,12 +150,27 @@ use `credit submit --mode train` instead so the job goes through the scheduler.
 
 ```bash
 credit rollout -c my_run.yml
-credit rollout -c my_run.yml --ensemble-size 10
+credit rollout -c my_run.yml --init-time 2020-06-01T00 --save-dir /scratch/$USER/fcst
 ```
 
 Runs autoregressive forecasts from a trained checkpoint and saves the output
 to NetCDF or Zarr.  The `inference:` section of your config controls the
 forecast length, init times, output format, and variable selection.
+
+These flags override the config for a single run:
+
+| Flag | Overrides | Notes |
+|---|---|---|
+| `--run-mode {batch,single}` | `inference.run_mode` | |
+| `--init-time ISO8601` | `inference.single_forecast.start_datetime` | Implies `--run-mode single`; an error with `--run-mode batch` |
+| `--save-dir DIR` | `inference.save_forecast` | |
+| `-m, --mode {none,ddp,fsdp}` | `inference.mode` | Distributed backend; use `none` to run without `torchrun` |
+
+`--init-time` takes a naive UTC time in ISO 8601 (`2020-06-01T00`, `2020-06-01 06:00`). A `Z` or
+`+00:00` suffix is accepted; other offsets are rejected. Invalid times fail before any model loads.
+`-m/--mode` (distributed backend), `--run-mode` (batch vs single forecasts) and
+`credit submit --mode` (job type) are unrelated settings. Ensemble rollout (`--ensemble-size`)
+is not yet supported for gen2.
 
 **When to use it:** after training is complete and you want forecast fields for
 evaluation or downstream analysis.
@@ -253,12 +271,24 @@ version and want to bring it up to the current schema.
 
 ```bash
 credit plot -c my_run.yml --field VAR_2T --denorm
-credit plot -c my_run.yml --field U --level 5 --denorm
+credit plot -c my_run.yml --field temperature --level 5 --denorm
 ```
 
 Loads a checkpoint, runs one forward pass on a validation sample, and produces
 a 3-panel global map (truth | prediction | difference).  Runs on CPU — no GPU
 required.
+
+`--denorm` converts to physical units by running the prediction-side blocks of
+`postblocks.per_step` (`reconstruct`, the inverse `bridgescaler_transform`, and any
+`exp_transform`/`square_transform`); physics fixers and diagnostics are skipped.  A config
+that normalizes with the mean/std `era5_normalizer` preblock instead is inverted directly
+from its `mean_path`/`std_path` files.  With neither, `credit plot --denorm` exits with the
+fix and `credit check` reports it as INFO.  `postblocks.per_step` is also the training chain,
+so adding an inverse scaler there changes what the loss scores (physical units with
+`loss.type: base`); don't add one just to plot.  Without `--denorm` the plot shows normalised
+values.  Each plot shows the first sample and its first output time step.  `--field` takes
+the variable names from your `data.source` config, or a full key such as
+`ERA5/prognostic/2d/VAR_2T`, for any data source and with or without `--denorm`.
 
 **When to use it:** to eyeball whether the model is producing realistic
 weather patterns after a few epochs of training.

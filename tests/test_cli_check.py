@@ -4,11 +4,13 @@ Every test builds a config dict in memory and runs the checks against it — no
 data files, no network, no GPU.  The baseline config below is deliberately
 clean, so each test can introduce exactly one defect and assert that it is
 found (and, just as importantly, that a clean config stays silent).
+The exception is the final section, which checks the shipped example YAMLs.
 """
 
 import argparse
 import copy
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -166,6 +168,15 @@ def test_unknown_model_type_suggests_nearest(conf):
     rep = _run(conf)
     assert "model.type" in _wheres(rep)
     assert "wxformer" in _text(rep)
+
+
+def test_model_moved_to_credit_zoo_points_at_custom_objects(conf):
+    conf["model"]["type"] = "unet"
+    rep = _run(conf)
+    assert "model.type" in _wheres(rep)
+    text = _text(rep)
+    assert "credit-zoo" in text
+    assert "module_path: credit_zoo.models.unet.unet" in text
 
 
 def test_unknown_dataset_type_suggests_nearest(conf):
@@ -695,6 +706,39 @@ def test_misspelled_scheduler_arg(conf):
     assert "warmup_stpes" in _text(rep)
 
 
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ({}, None),
+        ({"decay": "linear"}, None),
+        ({"warmup_steps": 50}, "warmup_steps <= decay_start"),
+        ({"decay": "cosine"}, "decay must be one of"),
+    ],
+)
+def test_warmup_stable_decay_scheduler(conf, args, message):
+    conf["trainer"]["scheduler"] = {
+        "scheduler_type": "warmup-stable-decay",
+        "warmup_steps": 10,
+        "decay_start": 40,
+        "total_steps": 50,
+        "min_lr": 1.0e-5,
+        **args,
+    }
+    rep = _run(conf)
+    if message is None:
+        assert not any(w.startswith("trainer.scheduler") for w in _wheres(rep))
+    else:
+        assert "trainer.scheduler" in _wheres(rep)
+        assert message in _text(rep)
+
+
+def test_scheduler_missing_required_argument(conf):
+    conf["trainer"]["scheduler"] = {"scheduler_type": "warmup-stable-decay", "warmup_steps": 10, "decay_start": 40}
+    rep = _run(conf)
+    assert "trainer.scheduler" in _wheres(rep)
+    assert "total_steps" in _text(rep)
+
+
 def test_num_epoch_exceeding_epochs_warns(conf):
     conf["trainer"]["epochs"] = 2
     conf["trainer"]["num_epoch"] = 5
@@ -867,6 +911,33 @@ def test_checks_do_not_mutate_the_config(conf):
     before = copy.deepcopy(conf)
     _run(conf)
     assert conf == before
+
+
+def test_plot_denorm_ready_clean_config_is_silent(conf):
+    rep = _run(conf)
+    assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "warning")
+
+
+def test_plot_denorm_is_info_without_inverse_scaler(conf):
+    """Optional plotting flag: a config that trains in normalized space must not fail --strict."""
+    per_step = conf["postblocks"]["per_step"]
+    for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
+        del per_step[name]
+    rep = _run(conf)
+    msgs = [f for f in rep.findings if "credit plot --denorm" in f.message]
+    assert len(msgs) == 1 and msgs[0].severity == "info" and msgs[0].where == "postblocks.per_step", _text(rep, "info")
+
+
+def test_plot_denorm_accepts_era5_normalizer(conf):
+    per_step = conf["postblocks"]["per_step"]
+    for name in [n for n, b in per_step.items() if b["type"] == "bridgescaler_transform"]:
+        del per_step[name]
+    conf["preblocks"]["per_step"] = {
+        "norm": {"type": "era5_normalizer", "args": {"mean_path": "/m.nc", "std_path": "/s.nc"}},
+        **conf["preblocks"]["per_step"],
+    }
+    rep = _run(conf)
+    assert not any("credit plot --denorm" in f.message for f in rep.findings), _text(rep, "info")
 
 
 @pytest.mark.parametrize(
@@ -1257,3 +1328,28 @@ def test_padding_pole_flip_auto_needs_input_scaler(conf):
     }
     rep = _run(conf)
     assert not any("bridgescaler_transform" in f.message for f in _pad_findings(rep))
+
+
+# ===========================================================================
+# Shipped example configs
+# ===========================================================================
+
+_EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "config" / "gen_2" / "examples"
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "weatherbench2_era5_wxformer.yml",
+        "weatherbench2_era5_wxformer_tiny.yml",
+    ],
+)
+def test_example_config_has_no_errors(example):
+    """Example configs the docs point users at must pass ``credit check``.
+
+    Warnings are allowed: off-cluster, the /glade save_loc and scaler paths don't exist.
+    """
+    with open(_EXAMPLES_DIR / example) as f:
+        conf = yaml.safe_load(f)
+    rep = _run(conf)
+    assert _wheres(rep) == set(), _text(rep)

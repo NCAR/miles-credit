@@ -8,8 +8,7 @@ from ._utils import (
     _parse_variable_selection,
     _flatten_spatial_tensors,
     _unflatten_spatial_tensors,
-    _any_mps,
-    _to_cpu,
+    _to_cpu_if_any_mps,
 )
 
 _SCALER_REGISTRY = {
@@ -51,10 +50,7 @@ def fit_physical_target_stats(
         return accumulated
     variables = _parse_variable_selection(unit_block.variables, batch, ["target"])
     fit_batch, _ = _flatten_spatial_tensors({"target": batch["target"]}, spatial_variables or [])
-    if _any_mps(fit_batch):
-        # bridgescaler accumulates stats in float64, which MPS (e.g., on macOS system)
-        # doesn't support, so move to CPU. For more details see issue #548.
-        fit_batch = _to_cpu(fit_batch)
+    fit_batch = _to_cpu_if_any_mps(fit_batch)
     fitted = scale_var_dict(fit_batch, DStandardScalerTensor(channels_last=False), "fit", variables)
     fitted = {"target": {src: v for src, v in fitted.get("target", {}).items() if v}}
     if not fitted["target"]:
@@ -272,6 +268,7 @@ class BridgeScalerTransform(BasePreblock):
         # Fit only the requested data types; if data_types is None, fit the full batch.
         fit_batch = {dt: batch[dt] for dt in self.data_types if dt in batch} if self.data_types is not None else batch
         fit_batch, _ = _flatten_spatial_tensors(fit_batch, self.spatial_variables)
+        fit_batch = _to_cpu_if_any_mps(fit_batch)
         fitted = scale_var_dict(fit_batch, self.scaler_template, "fit", self.variables)
         # Merge this batch's fit into the running accumulation (running average of
         # the scaler statistics across batches).

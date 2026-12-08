@@ -296,7 +296,7 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
     """Resolve every ``type`` / ``dataset_type`` string against its registry."""
     from credit.datasets.gen_2.multi_source import _SOURCE_REGISTRY
     from credit.losses import _LOSS_REGISTRY
-    from credit.models import _MODEL_REGISTRY
+    from credit.models import _MODEL_REGISTRY, _MOVED_TO_CREDIT_ZOO, _moved_to_credit_zoo_message
     from credit.trainers import _TRAINER_REGISTRY
 
     # The loss section has two spellings: new-style `type:` + `args:`, and the
@@ -315,6 +315,9 @@ def _check_registry_keys(conf: dict, rep: _Report) -> None:
             rep.error(where, f"'{where}' is not set.", fix=f"Add one of: {', '.join(sorted(registry))}")
         elif where == "trainer.type" and value in _REMOVED_TRAINERS:
             rep.error(where, f"Trainer type '{value}' was removed.", fix=f"Use {_REMOVED_TRAINERS[value]}.")
+        elif where == "model.type" and value in _MOVED_TO_CREDIT_ZOO and value not in registry:
+            msg, _, snippet = _moved_to_credit_zoo_message(value).partition("\n\n")
+            rep.error(where, msg, fix=f"Add to your config:\n{snippet}")
         elif value not in registry:
             rep.error(
                 where,
@@ -1086,6 +1089,26 @@ def _check_channel_counts(conf: dict, rep: _Report) -> None:
             )
 
 
+def _check_plot_denorm_ready(conf: dict, rep: _Report) -> None:
+    """Note when ``credit plot --denorm`` would have nothing to denormalize with.
+
+    ``--denorm`` needs an inverse ``bridgescaler_transform`` acting on ``y_processed`` or an
+    ``era5_normalizer`` preblock; the rule lives in ``credit.cli._plot._denorm_block_confs`` so the
+    two cannot drift apart. This is INFO, not a warning: ``--denorm`` is an optional quick-look flag,
+    and a config that trains in normalized space is valid, so it must not fail ``--strict``.
+    """
+    from ._plot import _denorm_block_confs
+
+    try:
+        _denorm_block_confs(conf)
+    except ValueError as exc:
+        rep.info(
+            "postblocks.per_step",
+            "`credit plot --denorm` cannot convert model output to physical units (optional; training is unaffected).",
+            fix=str(exc),
+        )
+
+
 def _check_loss_pipeline(conf: dict, rep: _Report) -> None:
     """Check the postblock chain against what BaseLoss needs to score.
 
@@ -1233,6 +1256,7 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
             "cosine-annealing": ("torch.optim.lr_scheduler", "CosineAnnealingLR"),
             "cosine-annealing-restarts": ("credit.scheduler", "CosineAnnealingWarmupRestarts"),
             "linear-warmup-cosine": ("credit.scheduler", "LinearWarmupCosineScheduler"),
+            "warmup-stable-decay": ("credit.scheduler", "WarmupStableDecayScheduler"),
         }
         if stype not in builders:
             rep.error(
@@ -1254,6 +1278,16 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
                     f"'{stype}' does not accept {unknown}.",
                     fix=f"Accepted: {', '.join(p for p in _accepted_params(cls) if p != 'optimizer')}",
                 )
+            else:
+                # Build it on a throwaway optimizer so value errors (missing arguments, bad orderings or
+                # choices) are reported now rather than at job start.
+                import torch
+
+                dummy = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=1.0)
+                try:
+                    cls(dummy, **sched)
+                except (TypeError, ValueError, ZeroDivisionError) as exc:
+                    rep.error("trainer.scheduler", f"'{stype}' cannot be built from these arguments: {exc}")
 
     grad_max_norm = _get(conf, "trainer", "grad_max_norm", default=0.0)
     if grad_max_norm == "dynamic":
@@ -1853,6 +1887,7 @@ def _run_checks(conf: dict, rep: _Report, deep: bool = False, config_path: str |
             _check_model_geometry,
             _check_padding_conf,
             _check_loss_pipeline,
+            _check_plot_denorm_ready,
             _check_transformed_variance_weights,
             _check_trainer,
             _check_channel_schema,
