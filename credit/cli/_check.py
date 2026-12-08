@@ -1212,6 +1212,17 @@ def _check_trainer(conf: dict, rep: _Report) -> None:
             fix="Use trainer.activation_checkpoint (true, or a list of exact block class names).",
         )
 
+    if "sn_guard" in (conf.get("trainer") or {}):
+        from credit.models.spectral_norm_guard import config_errors
+
+        for message in config_errors(conf["trainer"]["sn_guard"]):
+            rep.error(
+                "trainer.sn_guard",
+                message,
+                fix="sn_guard: {enabled: true, min_norm: 0.5, reinit_iters: 20, warn_first: 3, warn_every: 100}\n"
+                "# or sn_guard: false to turn the spectral-norm guard off",
+            )
+
     epochs = _get(conf, "trainer", "epochs")
     num_epoch = _get(conf, "trainer", "num_epoch")
     if epochs is not None and num_epoch is not None and num_epoch > epochs:

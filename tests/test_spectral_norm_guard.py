@@ -139,7 +139,9 @@ def test_degenerate_checkpoint_is_reinitialized_on_load(caplog):
     assert torch.isfinite(_fwd(fresh)).all()
     assert float(fresh.lin.weight_u.norm()) == pytest.approx(1) and float(fresh.lin.weight_v.norm()) == pytest.approx(1)
     assert _sigma(fresh.lin) == pytest.approx(good, rel=1e-3)
-    assert g.total_reinits == 1 and "re-initialized degenerate spectral-norm u/v of lin" in caplog.text
+    assert g.total_reinits == 1
+    g.poll(1)  # the repair is branch-free (no host sync): its warning is logged at the next poll
+    assert "re-initialized degenerate spectral-norm u/v of lin" in caplog.text
     assert g.epoch_results()["train_sn_reinits"] == [1.0]
     _fwd(fresh)
     assert g.total_reinits == 1  # once per load
@@ -226,7 +228,7 @@ def test_activation_checkpoint_recompute_restores_but_counts_once(caplog):
         net(torch.randn(4, 8, requires_grad=True)).sum().backward()
     finally:
         S.in_backward = real
-    assert g.counts.tolist() == [1]  # counting in the recompute too would give [2]
+    assert g.counts[:, 0].tolist() == [1]  # counting in the recompute too would give [2]
     assert g.poll(2) == 1 and caplog.text.count("degenerated in the power iteration") == 1
     assert float(lin.weight_u.norm()) == pytest.approx(1)  # the recompute restored as well
 
@@ -245,7 +247,7 @@ def test_a_degeneration_only_in_the_recompute_is_restored_but_not_counted():
         _fwd(m)
     finally:
         S.in_backward = real
-    assert torch.equal(m.lin.weight_u, u0) and g.counts.tolist() == [0]
+    assert torch.equal(m.lin.weight_u, u0) and g.counts[:, 0].tolist() == [0]
 
 
 def test_zero_weight_at_repair_does_not_lock_in_zeros():
@@ -389,3 +391,90 @@ def test_two_ranks_the_collapsed_rank_recovers():
     assert r1["u_norm"] == pytest.approx(1, abs=1e-5)
     # rank 1 kept its pre-collapse u (one power iteration behind rank 0), so the two agree to the iteration's step
     assert r1["u"] == pytest.approx(r0["u"], abs=1e-2)
+
+
+def test_guard_config_rejects_unknown_keys_and_bad_values():
+    """A typo or a bad value fails loudly instead of being silently ignored."""
+    with pytest.raises(ValueError, match="unknown key 'min_nrom' \\(did you mean 'min_norm'\\?\\)"):
+        S.guard_config({"trainer": {"sn_guard": {"min_nrom": 0.3}}})
+    for bad in ({"min_norm": 1.5}, {"min_norm": 0}, {"reinit_iters": -1}, {"warn_every": 0}, {"enabled": "yes"}):
+        with pytest.raises(ValueError, match="trainer.sn_guard"):
+            S.guard_config({"trainer": {"sn_guard": bad}})
+    with pytest.raises(ValueError, match="must be true, false or a mapping"):
+        S.guard_config({"trainer": {"sn_guard": "on"}})
+    assert (
+        S.config_errors({"enabled": True, "min_norm": 0.25, "reinit_iters": 0, "warn_first": 0, "warn_every": 1}) == []
+    )
+
+
+def test_current_graph_task_id_still_exists():
+    """in_backward relies on a private torch API: fail loudly if it disappears or changes meaning, rather than
+    silently counting every activation-checkpoint recompute twice."""
+    assert hasattr(torch._C, "_current_graph_task_id")
+    assert torch._C._current_graph_task_id() == -1 and S.in_backward() is False
+    seen = []
+
+    class Probe(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx, grad):
+            seen.append(S.in_backward())
+            return grad
+
+    Probe.apply(torch.ones(2, requires_grad=True)).sum().backward()
+    assert seen == [True]
+
+
+def test_no_graph_breaks_under_torch_compile():
+    """The guarded hook traces into one graph, cold start included (it used to add a break per module)."""
+
+    def build():
+        torch.manual_seed(0)
+        return torch.nn.Sequential(*[torch.nn.utils.spectral_norm(torch.nn.Linear(8, 8)) for _ in range(4)])
+
+    x = torch.randn(2, 8)
+    for guarded in (False, True):
+        m = build().train()
+        if guarded:
+            S.install(m, CONF)
+        torch._dynamo.reset()
+        explain = torch._dynamo.explain(m)(x)  # cold start: includes the one-time repair
+        assert (explain.graph_count, explain.graph_break_count) == (1, 0), explain.break_reasons
+        torch._dynamo.reset()
+        explain = torch._dynamo.explain(m)(x)  # steady state
+        assert (explain.graph_count, explain.graph_break_count) == (1, 0), explain.break_reasons
+
+
+def test_guard_works_under_fullgraph_compile():
+    """Compiled (fullgraph, aot_eager: no C++ toolchain needed) guarded model matches eager torch spectral norm,
+    recovers from a zero-W forward, repairs a degenerate load, and backpropagates."""
+
+    def build():
+        torch.manual_seed(0)
+        return torch.nn.Sequential(*[torch.nn.utils.spectral_norm(torch.nn.Linear(8, 8)) for _ in range(4)])
+
+    x = torch.randn(2, 8)
+    ref, m = build().train(), build().train()
+    g = S.install(m, CONF)
+    torch._dynamo.reset()
+    cm = torch.compile(m, fullgraph=True, backend="aot_eager")
+    for _ in range(3):
+        assert torch.equal(ref(x), cm(x))
+    w = m[1].weight_orig.detach().clone()
+    with torch.no_grad():
+        m[1].weight_orig.zero_()
+    cm(x)
+    with torch.no_grad():
+        m[1].weight_orig.copy_(w)
+    assert torch.isfinite(cm(x)).all() and g.poll(1) == 1
+    assert float(m[1].weight_u.norm()) == pytest.approx(1)
+    sd = {k: v.clone() for k, v in m.state_dict().items()}
+    sd["2.weight_u"].zero_()
+    m.load_state_dict(sd)
+    assert torch.isfinite(cm(x)).all() and g.total_reinits == 1
+    assert float(m[2].weight_u.norm()) == pytest.approx(1)
+    cm(x).sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in m.parameters())
