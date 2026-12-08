@@ -43,6 +43,21 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _epoch_mean(name: str, values: list) -> float:
+    """Mean of one results column over an epoch.
+
+    Loss columns use a plain mean so a NaN loss still shows. Metric columns skip
+    NaN batches: some metrics are undefined for some batches (R² for a constant
+    target), and one such batch should not blank the whole epoch.
+    """
+    if "loss" in name:
+        return float(np.mean(values))
+    arr = np.asarray(values, dtype=float)
+    finite = arr[~np.isnan(arr)]
+    return float(finite.mean()) if finite.size else float("nan")
+
+
 DEFAULT_DISPLAY_METRICS = ("rmse", "r2score", "bias")
 
 
@@ -419,7 +434,7 @@ class BaseTrainer(ABC):
             keys.extend(f"{phase}_{name}" for name in self.display_metrics)
         for key in keys:
             if results_dict.get(key):
-                parts.append(f"{key}: {np.mean(results_dict[key]):.6f}")
+                parts.append(f"{key}: {_epoch_mean(key, results_dict[key]):.6f}")
         if results_dict.get(f"{phase}_std"):
             parts.append(f"{phase}_std: {np.mean(results_dict[f'{phase}_std']):.6f}")
         if phase == "train":
@@ -728,9 +743,9 @@ class BaseTrainer(ABC):
 
             for name in names:
                 if f"train_{name}" in train_results:
-                    results_dict[f"train_{name}"].append(np.mean(train_results[f"train_{name}"]))
+                    results_dict[f"train_{name}"].append(_epoch_mean(name, train_results[f"train_{name}"]))
                 if not self.skip_validation and f"valid_{name}" in valid_results:
-                    results_dict[f"valid_{name}"].append(np.mean(valid_results[f"valid_{name}"]))
+                    results_dict[f"valid_{name}"].append(_epoch_mean(name, valid_results[f"valid_{name}"]))
             results_dict["lr"].append(optimizer.param_groups[0]["lr"])
 
             # Update scheduler (epoch-level)
