@@ -1326,3 +1326,25 @@ def test_fit_physical_target_stats_with_accelerator_batch():
     expected = x.cpu().transpose(0, 1).reshape(3, -1).double().var(dim=1, unbiased=False)
     got = stats["target"]["era5"][q].var_x_.cpu().double()
     assert torch.allclose(got, expected, rtol=1e-4)
+
+
+def test_fit_scaler_batch_with_accelerator_batch(tmp_path):
+    """Ensures BridgeScalerTransform.fit_scaler_batch works when using the "best" accelerator available.
+    Regression test for followup to issue #548 solved during PR #584. On macOS this failed before the fix.
+    """
+    # device to use (resolves to MPS on Apple Silicon, CUDA on GPU boxes, else CPU)
+    best_device = (
+        torch.accelerator.current_accelerator(check_available=True) if hasattr(torch, "accelerator") else None
+    ) or torch.device("cpu")
+
+    t = "era5/prognostic/3d/T"
+    x = torch.rand(2, 3, 1, 4, 5, device=best_device) * 300
+    batch = {"input": {"era5": {t: x}}}
+
+    block = BridgeScalerTransform(scaler_path=str(tmp_path / "scaler.json"), variables=[t])
+    scaler = block.fit_scaler_batch(batch)
+
+    assert set(scaler["input"]["era5"]) == {t}
+    expected = x.cpu().transpose(0, 1).reshape(3, -1).double().var(dim=1, unbiased=False)
+    got = scaler["input"]["era5"][t].var_x_.cpu().double()
+    assert torch.allclose(got, expected, rtol=1e-4)
