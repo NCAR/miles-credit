@@ -1,4 +1,4 @@
-"""aiwq.submit: window, token file, product checks, pre-flight, and the upload calls (with a stand-in package)."""
+"""aiwq.submit: product checks and the upload calls (with a stand-in AIWQ package)."""
 
 import os
 import sys
@@ -6,7 +6,6 @@ import types
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 import xarray as xr
 
@@ -15,37 +14,6 @@ from aiwq.products import QUINTILES, VARIABLES, product_name
 
 INIT = "2026-12-10"  # a Thursday
 TOKEN = "not-a-real-token-123"
-
-
-def test_window():
-    opens, closes = submit.window(INIT)
-    assert opens == pd.Timestamp("2026-12-10 00:00")
-    assert closes == pd.Timestamp("2026-12-13 23:59:59")
-    with pytest.raises(submit.SubmitError, match="Thursdays"):
-        submit.window("2026-12-08")
-
-
-@pytest.fixture
-def token_file(tmp_path):
-    path = tmp_path / "token"
-    path.write_text(TOKEN + "\n")
-    path.chmod(0o600)
-    return path
-
-
-def test_read_token(tmp_path, token_file):
-    assert submit.read_token(token_file) == TOKEN
-    with pytest.raises(submit.SubmitError, match="no token file"):
-        submit.read_token(tmp_path / "missing")
-    token_file.chmod(0o640)
-    with pytest.raises(submit.SubmitError, match="chmod 600") as err:
-        submit.read_token(token_file)
-    assert TOKEN not in str(err.value)
-    empty = tmp_path / "empty"
-    empty.write_text("\n")
-    empty.chmod(0o600)
-    with pytest.raises(submit.SubmitError, match="empty"):
-        submit.read_token(empty)
 
 
 def _product(values=None):
@@ -127,12 +95,11 @@ def fake_package(monkeypatch):
     return calls
 
 
-def test_send(tmp_path, token_file, fake_package, monkeypatch):
-    monkeypatch.setattr(submit, "_now", lambda: pd.Timestamp("2026-12-10 09:00"))
+def test_send(tmp_path, fake_package):
     products = tmp_path / "products"
     originals = _write_products(products)
     logs = []
-    failed = submit.send(INIT, products, [3, 4], "TEAM", "model1", token_file, log=logs.append)
+    failed = submit.send(INIT, products, [3, 4], "TEAM", "model1", TOKEN, log=logs.append)
     assert failed == 0
     sent = fake_package["sent"]
     assert [(v, p) for v, _, p, *_ in sent] == [(v, p) for p in "12" for v in VARIABLES]
@@ -150,95 +117,46 @@ def test_send(tmp_path, token_file, fake_package, monkeypatch):
     assert not any(TOKEN in line for line in logs)
 
 
-def test_send_keeps_going_and_hides_token(tmp_path, token_file, fake_package, monkeypatch):
-    monkeypatch.setattr(submit, "_now", lambda: pd.Timestamp("2026-12-12 09:00"))
+def test_send_keeps_going_and_hides_token(tmp_path, fake_package):
     fake_package["fail_pr2"] = True
     products = tmp_path / "products"
     _write_products(products)
     logs = []
-    assert submit.send(INIT, products, [3, 4], "TEAM", "model1", token_file, log=logs.append) == 1
+    assert submit.send(INIT, products, [3, 4], "TEAM", "model1", TOKEN, log=logs.append) == 1
     assert len(fake_package["sent"]) == 5
     assert any("FAILED pr week 4" in line and "<token>" in line for line in logs)
     assert not any(TOKEN in line for line in logs)
     assert "FAILED  pr week 4" in (products / "SUBMITTED_TEAM_model1.txt").read_text()
 
 
-def test_send_checks_everything_before_sending(tmp_path, token_file, fake_package, monkeypatch):
-    monkeypatch.setattr(submit, "_now", lambda: pd.Timestamp("2026-12-10 09:00"))
+def test_send_checks_everything_before_sending(tmp_path, fake_package):
     products = tmp_path / "products"
     _write_products(products)
     _product(_product().values * 0.5).rename("mslp").to_netcdf(products / product_name("mslp", INIT, 4))
     with pytest.raises(submit.SubmitError, match="sum to"):
-        submit.send(INIT, products, [3, 4], "TEAM", "model1", token_file)
+        submit.send(INIT, products, [3, 4], "TEAM", "model1", TOKEN)
     assert fake_package["sent"] == []
     (products / product_name("tas", INIT, 3)).unlink()
     with pytest.raises(submit.SubmitError, match="missing product"):
-        submit.send(INIT, products, [3], "TEAM", "model1", token_file)
+        submit.send(INIT, products, [3], "TEAM", "model1", TOKEN)
 
 
-def test_send_outside_window_and_dry_run(tmp_path, token_file, fake_package, monkeypatch):
+def test_dry_run_sends_nothing(tmp_path, fake_package):
     products = tmp_path / "products"
     _write_products(products, weeks=(3,))
-    monkeypatch.setattr(submit, "_now", lambda: pd.Timestamp("2026-12-14 00:00:01"))
-    with pytest.raises(submit.SubmitError, match="window"):
-        submit.send(INIT, products, [3], "TEAM", "model1", token_file)
     logs = []
-    assert submit.send(INIT, products, [3], "TEAM", "model1", tmp_path / "none", dry_run=True, log=logs.append) == 0
-    assert any("window is closed" in line for line in logs)
+    assert submit.send(INIT, products, [3], dry_run=True, token="", log=logs.append) == 0
+    assert any("would send as NSFNCAR/subCESMulator" in line for line in logs)
     assert fake_package["sent"] == [] and not list(products.glob("SUBMITTED_*"))
 
 
-def test_check(token_file, fake_package, monkeypatch):
-    monkeypatch.setattr(submit, "registry_status", lambda team, model: "Active")
-    assert submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-10 08:00") == []
-    with pytest.raises(submit.SubmitError, match="AIWQ_MODEL"):
-        submit.check(INIT, "TEAM", "", token_file, now="2026-12-10 08:00")
-    with pytest.raises(submit.SubmitError, match="opens"):
-        submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-09 23:00")
-    with pytest.raises(submit.SubmitError, match="closed"):
-        submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-14 01:00")
-    warnings = submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-13 23:00")
-    assert any("may not finish" in w for w in warnings)
-    monkeypatch.setattr(submit, "registry_status", lambda team, model: "Withdrawn")
-    with pytest.raises(submit.SubmitError, match="Withdrawn"):
-        submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-10 08:00")
-
-    def offline(team, model):
-        raise OSError("network unreachable")
-
-    monkeypatch.setattr(submit, "registry_status", offline)
-    warnings = submit.check(INIT, "TEAM", "model1", token_file, now="2026-12-10 08:00")
-    assert any("could not read" in w for w in warnings)
-
-
-def test_registry_status(monkeypatch):
-    csv = (
-        '\ufeff"Team name",Models_model_name,Status\nTEAM,model1,Active\nTEAM,model2,Withdrawn\nOTHER,model3,Active\n'
-    ).encode()
-
-    class Response:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def read(self):
-            return csv
-
-    monkeypatch.setattr(submit.urllib.request, "urlopen", Response)
-    assert submit.registry_status("TEAM", "model1") == "Active"
-    assert submit.registry_status("TEAM", "model2") == "Withdrawn"
-    with pytest.raises(submit.SubmitError, match="its models: model1, model2"):
-        submit.registry_status("TEAM", "model3")
-    with pytest.raises(submit.SubmitError, match="no team"):
-        submit.registry_status("NOBODY", "model1")
-
-
-def test_main_check_reports_errors(token_file, capsys, monkeypatch):
-    monkeypatch.setattr(submit, "_now", lambda: pd.Timestamp("2026-12-10 08:00"))
-    assert submit.main(["check", "--init", INIT, "--team", "TEAM", "--token-file", str(token_file)]) == 1
-    assert "AIWQ_MODEL" in capsys.readouterr().err
+def test_send_needs_a_token(tmp_path, fake_package, monkeypatch, capsys):
+    products = tmp_path / "products"
+    _write_products(products, weeks=(3,))
+    monkeypatch.setattr(submit, "TOKEN", "")
+    assert submit.main(["--init", INIT, "--products", str(products), "--weeks", "3"]) == 1
+    assert "set TOKEN" in capsys.readouterr().err
+    assert fake_package["sent"] == []
+    monkeypatch.setattr(submit, "TOKEN", TOKEN)
+    assert submit.main(["--init", INIT, "--products", str(products), "--weeks", "3"]) == 0
+    assert {s[3:6] for s in fake_package["sent"]} == {("NSFNCAR", "subCESMulator", TOKEN)}
