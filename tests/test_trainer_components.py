@@ -1852,3 +1852,20 @@ class TestTrainerERA5Gen2AdditionalCoverage:
         assert len(results["valid_loss"]) == 1
         assert torch.isfinite(torch.tensor(results["valid_loss"][0]))
         assert results["valid_forecast_len"][-1] == 2
+
+
+def test_epoch_mean_skips_nan_metric_batches_but_not_loss():
+    """A NaN metric batch (e.g. R² on a constant target) is skipped; a NaN loss still shows."""
+    import math
+    import warnings
+
+    from credit.trainers.base_trainer import _epoch_mean
+
+    nan = float("nan")
+    assert _epoch_mean("r2score", [0.5, nan, 0.7]) == pytest.approx(0.6)
+    assert _epoch_mean("r2score/ERA5/diagnostic/2d/precip", [1.0, nan]) == pytest.approx(1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "Mean of empty slice" RuntimeWarning
+        assert math.isnan(_epoch_mean("r2score", [nan, nan]))
+    assert math.isnan(_epoch_mean("loss", [0.5, nan]))
+    assert math.isnan(_epoch_mean("loss_var/ERA5/prognostic/3d/T", [0.5, nan]))

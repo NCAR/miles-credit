@@ -101,6 +101,12 @@ per-variable scores and the combined aggregates. Set `trainer.save_metric_vars`
 to a list of variable names to restrict the per-variable columns, or to `False`
 to write only the combined aggregates.
 
+`r2score` is NaN for a variable whose target is constant over the batch (an
+all-zero precipitation or masked field, say), since R² is undefined there. The
+`r2score` aggregate leaves such variables out, and the epoch value of each metric
+column is the mean over the batches where it is defined. Loss columns use a plain
+mean, so a NaN loss still shows up.
+
 The progress bar and CSV columns follow whatever you configure: `BaseTrainer`
 derives its display metrics from `metrics.args.metrics` (or from `metrics.type` for
 a single metric), falling back to `rmse` / `r2score` / `bias` when the section is
@@ -113,7 +119,7 @@ Per-variable scores are always reported in the variable's own physical units. Th
 
 | Mode | Behavior |
 |---|---|
-| `inverse_variance` *(default)* | Weight by `1 / σ^scale_power`, with σ from the fitted bridgescaler |
+| `inverse_variance` *(default)* | Weight by `1 / σ^scale_power`, with σ from the fitted bridgescaler (converted to physical units for `exp_transform`ed and `square_transform`ed variables, as in [`BaseLoss`](Losses.md)) |
 | `manual` | Weights come from `variable_weights` alone |
 | `none` | Uniform combination |
 

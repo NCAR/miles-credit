@@ -66,7 +66,7 @@ preblocks:
     scaler:
       type: bridgescaler_transform
       args:
-        scaler_path: config/gen_2/examples/wxformer_cubesphere_next_wb2_pre_scaler.json
+        scaler_path: ../examples/wxformer_cubesphere_next_wb2_pre_scaler.json
         variables: [ERA5/prognostic/3d/temperature, ERA5/prognostic/3d/u_component_of_wind,
           ERA5/prognostic/3d/v_component_of_wind, ERA5/prognostic/3d/specific_humidity,
           ERA5/prognostic/3d/geopotential, ERA5/prognostic/3d/vertical_velocity, ERA5/prognostic/3d/relative_humidity,
@@ -115,7 +115,7 @@ postblocks:
       # NOT scientifically meaningful. Re-fit a real {"input": ..., "target": ...}
       # scaler via `credit preprocess` before using this config for anything else.
       args:
-        scaler_path: config/gen_2/smoke/smoke_cubed_wxformer_post_scaler_smoketest_only.json
+        scaler_path: smoke_cubed_wxformer_post_scaler_smoketest_only.json
         variables: [ERA5/prognostic/3d/temperature, ERA5/prognostic/3d/u_component_of_wind,
           ERA5/prognostic/3d/v_component_of_wind, ERA5/prognostic/3d/specific_humidity,
           ERA5/prognostic/3d/geopotential, ERA5/prognostic/3d/vertical_velocity, ERA5/prognostic/3d/relative_humidity,
@@ -175,7 +175,7 @@ trainer:
     valid_thread_workers: 1
     prefetch_factor: 2
 pbs:
-  project: P93300012
+  # project: YOUR_ACCOUNT  # or export PBS_ACCOUNT
   job_name: smoke_cubed_gpudev
   walltime: '01:00:00'
   conda: /glade/work/ajanney/conda-envs/credit-derecho

@@ -121,7 +121,10 @@ args:
 gen1-style pre-computed mean/std NetCDF files, while `bridgescaler_transform`
 (below) uses a scaler JSON fitted by `credit preprocess`. Prefer
 `bridgescaler_transform` for new gen2 work; `era5_normalizer` mainly exists to
-reuse existing gen1 statistics files.
+reuse existing gen1 statistics files. To reuse gen1 statistics with
+`bridgescaler_transform` instead (including per-gridpoint statistics, and the
+matching inverse in the postblocks), turn them into its scaler JSON with
+`credit preprocess --from-stats mean.nc std.nc` (see [`credit preprocess`](cli.md)).
 
 Normalizes per-variable ERA5 tensors using pre-computed mean/std NetCDF files.
 Normalization `(x - mean) / std` is applied per variable; variables not found
@@ -147,7 +150,8 @@ whose fitted scalers are saved to and loaded from JSON via `credit preprocess`.
 Scaling preblock using a dictionary of `bridgescaler` scalers to fit and
 transform CREDIT state dictionaries. Applies per-variable z-score scaling (or
 its inverse) to tensors in the nested batch dict. The scaler dict is produced
-by running `credit preprocess`. `variables` accepts full variable keys,
+by running `credit preprocess`, or `credit preprocess --from-stats mean.nc std.nc`
+to build it from existing mean/std NetCDF files. `variables` accepts full variable keys,
 partial paths (e.g. `"era5/prognostic"` expands to all variables under that
 prefix), or an empty list (expands to all variables).
 
@@ -221,6 +225,11 @@ args:
   eps: 1.0e-8     # optional (default 1e-8)
 ```
 
+When this block transforms `target` variables, `credit preprocess` also records
+their physical-unit (pre-log) statistics in `<scaler>_physical.json` next to the
+scaler file; `BaseLoss` and the gen2 metrics use it to weight them by their exact
+variance (see [Losses](Losses.md)).
+
 ### `sqrt_transform` (SqrtTransform)
 
 **AutoAPI:** {py:obj}`credit.preblock.sqrt.SqrtTransform`
@@ -235,6 +244,11 @@ args:
   variables:
     - "era5/prognostic/3d/Q"
 ```
+
+As for `log_transform`, when this block transforms `target` variables,
+`credit preprocess` also records their physical-unit (pre-sqrt) statistics in
+`<scaler>_physical.json`, which `BaseLoss` and the gen2 metrics use to weight
+them by their exact variance (see [Losses](Losses.md)).
 
 ### `concat` (ConcatToTensor)
 

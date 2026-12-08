@@ -4,6 +4,8 @@ import argparse
 import sys
 import textwrap
 
+from credit.rollout_args import init_time_arg
+
 from ._ask import _ask
 from ._begin import _begin
 from ._check import _check
@@ -95,6 +97,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--backend", default="nccl", choices=["nccl", "gloo", "mpi"], help="Distributed backend (default: nccl)"
     )
+    p.add_argument(
+        "--from-stats",
+        nargs=2,
+        metavar=("MEAN_NC", "STD_NC"),
+        default=None,
+        help="Build the scalers from existing mean/std NetCDF files (e.g. a gen1 model's) instead of fitting them",
+    )
 
     # ---- train ----
     p = sub.add_parser("train", help="Train a CREDIT v2 model")
@@ -106,15 +115,45 @@ def _build_parser() -> argparse.ArgumentParser:
     # ---- rollout ----
     p = sub.add_parser("rollout", help="Batch forecast rollout to NetCDF")
     p.add_argument("-c", "--config", required=True, metavar="CONFIG", help="Path to YAML config")
-    p.add_argument("-m", "--mode", default="none", help="Distributed mode: none | ddp | fsdp (default: none)")
+    p.add_argument(
+        "-m",
+        "--mode",
+        default=None,
+        choices=["none", "ddp", "fsdp"],
+        help="Distributed backend. Overrides inference.mode; use 'none' to run a single process without "
+        "torchrun. Not the same as --run-mode (batch vs single forecasts) or 'credit submit --mode' (job type).",
+    )
     p.add_argument("-p", "--procs", type=int, default=4, help="CPU workers for async NetCDF save (default: 4)")
+    p.add_argument(
+        "--run-mode",
+        default=None,
+        choices=["batch", "single"],
+        dest="run_mode",
+        help="Override inference.run_mode from config.",
+    )
+    p.add_argument(
+        "--init-time",
+        type=init_time_arg,
+        default=None,
+        metavar="ISO8601",
+        dest="init_time",
+        help="Single-forecast init time in naive UTC, e.g. 2020-06-01T00. "
+        "Overrides inference.single_forecast.start_datetime and implies --run-mode single.",
+    )
+    p.add_argument(
+        "--save-dir",
+        default=None,
+        metavar="DIR",
+        dest="save_dir",
+        help="Output directory. Overrides inference.save_forecast.",
+    )
     p.add_argument(
         "--ensemble-size",
         type=int,
         default=None,
         metavar="N",
         dest="ensemble_size",
-        help="Override predict.ensemble_size from config.",
+        help=argparse.SUPPRESS,  # not yet supported by gen2 rollout; rejected in _rollout
     )
 
     # ---- rollout-ensemble ----
@@ -153,7 +192,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cpus", type=int, default=None, metavar="N", help="CPUs per job")
     p.add_argument("--mem", default=None, help="Memory per job (Casper default: scales with --gpus)")
     p.add_argument("--walltime", default=None, metavar="HH:MM:SS", help="Walltime per job")
-    p.add_argument("--account", metavar="ACCOUNT", help="PBS account code")
+    p.add_argument(
+        "--account",
+        metavar="ACCOUNT",
+        help="PBS account code (default: pbs.project in the config, then $PBS_ACCOUNT)",
+    )
     p.add_argument("--queue", metavar="QUEUE", help="PBS queue")
     p.add_argument(
         "--gpu-type",
@@ -162,6 +205,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Casper GPU type, e.g. a100_80gb/h100/v100 (default: any NVIDIA GPGPU)",
     )
     p.add_argument("--torchrun", default=None, metavar="PATH", help="Path to torchrun binary")
+    p.add_argument(
+        "--torchrun-args",
+        dest="torchrun_args",
+        default=None,
+        metavar="ARGS",
+        help="Extra flags for every torchrun launch, overriding pbs/slurm torchrun_args in the config. "
+        "Use '=' since the value starts with '--', e.g. --torchrun-args=--numa-binding=node",
+    )
     p.add_argument("--conda-env", dest="conda_env", default=None, metavar="PATH", help="Conda env path")
     p.add_argument("--dry-run", action="store_true", help="Print PBS scripts without submitting")
 
@@ -230,9 +281,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gpus", type=int, default=None, metavar="N", help="GPUs per node")
     p.add_argument("--nodes", type=int, default=None, metavar="N", help="Number of nodes, derecho only")
     p.add_argument("--cpus", type=int, default=None, metavar="N", help="CPUs per node")
-    p.add_argument("--mem", default=None, help="Memory per node (Casper default: scales with --gpus)")
+    p.add_argument(
+        "--mem",
+        default=None,
+        help="Memory per node, or 'auto' to size train/preprocess jobs from the config (Casper default: scales with --gpus)",
+    )
     p.add_argument("--walltime", default=None, metavar="HH:MM:SS", help="Job walltime")
-    p.add_argument("--account", metavar="ACCOUNT", help="PBS account code")
+    p.add_argument(
+        "--account",
+        metavar="ACCOUNT",
+        help="Account to charge (default: pbs.project in the config, then $PBS_ACCOUNT; $SLURM_ACCOUNT for SLURM)",
+    )
     p.add_argument("--queue", metavar="QUEUE", help="PBS queue (SLURM partition)")
     p.add_argument(
         "--constraint",
@@ -248,6 +307,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="GPU type, e.g. a100_80gb/h100/v100 (Casper default: any NVIDIA GPGPU)",
     )
     p.add_argument("--torchrun", default=None, metavar="PATH", help="Path to torchrun binary")
+    p.add_argument(
+        "--torchrun-args",
+        dest="torchrun_args",
+        default=None,
+        metavar="ARGS",
+        help="Extra flags for every torchrun launch, overriding pbs/slurm torchrun_args in the config. "
+        "Use '=' since the value starts with '--', e.g. --torchrun-args=--numa-binding=node",
+    )
     p.add_argument("--conda-env", dest="conda_env", default=None, metavar="PATH", help="Conda environment path")
     p.add_argument(
         "--launcher",
@@ -299,7 +366,13 @@ def _build_parser() -> argparse.ArgumentParser:
         """),
     )
     p.add_argument("-c", "--config", required=True, metavar="CONFIG", help="Training config YAML")
-    p.add_argument("--field", nargs="+", required=True, metavar="VAR", help="Variable name(s) to plot")
+    p.add_argument(
+        "--field",
+        nargs="+",
+        required=True,
+        metavar="VAR",
+        help="Variable name(s) to plot: a data.source name, or a full key such as ERA5/prognostic/2d/VAR_2T",
+    )
     p.add_argument("--level", type=int, default=0, metavar="IDX", help="Level index for 3-D variables (default: 0)")
     p.add_argument(
         "--checkpoint", default=None, metavar="PATH", help="Checkpoint file (default: <save_loc>/checkpoint.pt)"
@@ -308,7 +381,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--sample-date", default=None, metavar="YYYY-MM-DDTHH", dest="sample_date", help="Validation sample init time"
     )
     p.add_argument("--output-dir", default=None, metavar="DIR", dest="output_dir", help="Where to save plots")
-    p.add_argument("--denorm", action="store_true", help="Inverse-normalise output to physical units")
+    p.add_argument(
+        "--denorm",
+        action="store_true",
+        help="Show physical units: runs the inverse scaler in postblocks.per_step, or inverts an "
+        "era5_normalizer preblock. Plots the first sample and output time step.",
+    )
 
     # ---- ask ----
     p = sub.add_parser(

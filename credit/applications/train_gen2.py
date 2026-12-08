@@ -12,7 +12,6 @@ For the legacy flat schema (v1), use ``applications/train.py``.
 
 import logging
 import os
-import shutil
 import sys
 import warnings
 from argparse import ArgumentParser
@@ -20,9 +19,11 @@ from argparse import ArgumentParser
 import torch
 import yaml
 
+from credit.config_paths import resolve_config_paths
 from credit.distributed import distributed_model_wrapper_gen2, get_rank_info, select_device, setup
 from credit.losses import effective_loss_name, is_crps_loss
 from credit.models import load_model
+from credit.run_config import sync_run_config
 from credit.seed import seed_everything
 from credit.trainers import load_trainer
 from credit.trainers.utils import (
@@ -75,7 +76,7 @@ def main_cli():
         help="Emit INFO logs from all workers, not just rank 0. Useful for debugging per-worker issues.",
     )
     args = parser.parse_args()
-    config = args.model_config
+    config = os.path.abspath(args.model_config)  # so errors report a full path
     backend = args.backend
 
     try:
@@ -84,6 +85,8 @@ def main_cli():
     except OSError as exc:
         print(f"ERROR: failed to load config file '{config}': {exc}", file=sys.stderr)
         sys.exit(1)
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, config)
 
     assert "source" in conf["data"], (
         "train.py requires the Gen2 nested data schema (conf['data']['source']). "
@@ -132,8 +135,8 @@ def main_cli():
 
     save_loc = os.path.expandvars(conf["save_loc"])
     os.makedirs(save_loc, exist_ok=True)
-    if not os.path.exists(os.path.join(save_loc, "model.yml")):
-        shutil.copy(config, os.path.join(save_loc, "model.yml"))
+    if rank == 0:
+        sync_run_config(config, save_loc)
 
     _trainer_conf = conf["trainer"]
     assert "parallelism" in _trainer_conf, (
@@ -200,10 +203,25 @@ def main_cli():
         )
         conf["model"].pop("post_conf", None)
     m = load_model(conf)
+    if getattr(m, "needs_materialize", False):
+        # The model sizes its layers from the data (e.g. wxformer_simple). Build them
+        # now, still under the shared seed, so every rank initializes identical
+        # weights before compile, wrapping, the optimizer, and the EMA snapshot.
+        from credit.models.wxformer.wxformer_simple import materialize_from_data
+
+        materialize_from_data(m, conf, train_dataset)
+        if rank == 0 and hasattr(m, "save_hparams"):
+            m.save_hparams(save_loc)
     m.to(device)
 
-    if conf["trainer"].get("compile", False):
+    from credit.parallel.mesh import parse_parallelism_conf
+    from credit.parallel.regional_compile import apply_regional_compile, parse_compile_conf
+
+    compile_opts = parse_compile_conf(conf["trainer"].get("compile", False))
+    if compile_opts == "whole":
         m = torch.compile(m)
+    elif isinstance(compile_opts, dict) and parse_parallelism_conf(conf)["data"] != "fsdp2":
+        apply_regional_compile(m, compile_opts)  # under fsdp2, apply_fsdp2 compiles after activation checkpointing
 
     model = distributed_model_wrapper_gen2(conf, m, device)
 

@@ -73,6 +73,20 @@ cd miles-credit
 uv pip install -e ".[develop]"
 ```
 
+```{note}
+Spherical-harmonic features (the gen1 SKEBS postblock, `spherical` ensemble noise, the pole/diffusion
+filter, and spectral verification) need the optional `spectral` extra, which installs `torch-harmonics`
+and `segmentation-models-pytorch`: `uv pip install "miles-credit[spectral]"`. The `develop` extra
+already includes it.
+
+torch-harmonics 0.9.x wheels each support exactly one torch minor version (0.9.4 needs torch 2.14), and
+0.8.0 is built from source against whatever torch you have. Without a torch pin, pip or uv may
+**replace your installed torch** to fit the newest wheel. To keep your torch, pin it in the same command,
+e.g. `uv pip install "miles-credit[spectral]" "torch==$(python -c 'import torch; print(torch.__version__)')"`.
+Check the result with `python -c "import torch_harmonics"`. The `unet` and `unet_downscaling` models moved to
+[credit-zoo](https://github.com/NCAR/credit-zoo).
+```
+
 :::
 
 ::::
@@ -91,7 +105,32 @@ and some model settings. Modify the config file later with more advanced options
 
 For a laptop-runnable starting point, see
 `config/gen_2/examples/weatherbench2_era5_wxformer_tiny.yml`, which streams a
-small WeatherBench2 ERA5 subset from the cloud — no local data required.
+small WeatherBench2 ERA5 subset from the cloud — no local data required. Its
+`save_loc` and `scaler_path` point to NCAR's `scratch` directory, so change
+both to local paths first.
+
+### What the config contains
+
+The config is one YAML file that describes the whole experiment. Its top-level
+sections are:
+
+- `data:` and `validation_data:`: the [data sources and variables](Datasets.md),
+  and the date ranges used for training and validation
+- `preblocks:`: [steps that prepare data for the model](Preblocks.md), such as
+  normalization
+- `model:`: the [model architecture](Models_gen2.md)
+- `postblocks:`: [steps that process the model output](postblocks_gen2.md), such
+  as converting back to physical units
+- `loss:`: the [loss function](Losses.md) that training minimizes
+- `trainer:`: [training settings](Training.md#trainer-configuration) such as
+  batch size, number of epochs, and parallelism
+- `inference:`: [forecast settings](Inference.md#gen2-current-inference): which
+  start times to run, how long each forecast is, and where output goes
+- `pbs:` (HPC systems only): job settings used by `credit submit`
+
+Many [`credit` commands](cli.md) read it directly. The *Config Settings* page in
+the sidebar describes the Gen 1 format; for Gen 2, use the annotated reference
+config linked at the end of this step.
 
 ### Validating a config with `credit check`
 
@@ -123,17 +162,37 @@ convention where `0` meant a single step.
 
 ## 3. Fit the scalers with `credit preprocess`
 
-Before training, run the preprocessing step once per config:
+`credit preprocess` streams through the training data and fits the
+[bridgescaler](https://github.com/NCAR/bridgescaler) normalization scalers used
+by the `bridgescaler_transform` preblock, saving the fitted scaler as JSON at the `scaler_path` given in your
+config. Training will fail without this file, so run it once before your first
+training job (and re-run it if you change the variables, levels, training date
+range, or any preblock that runs before the scaler).
+
+### Run locally
 
 ```bash
 credit preprocess -c my_experiment.yml
 ```
 
-`credit preprocess` streams through the training data and fits the
-[bridgescaler](https://github.com/NCAR/bridgescaler) normalization scalers used
-by the `bridgescaler_transform` preblock, saving the fitted scaler as JSON at the `scaler_path` given in your
-config. Training will fail without this file, so run it once before your first
-training job (and re-run it if you change the variable list or date range).
+### Submit on NCAR HPC
+
+```bash
+credit submit --cluster casper -c my_experiment.yml --account <ACCOUNT_KEY> --mode preprocess
+```
+
+`credit begin` suggests `credit submit --mode preprocess` as the next step on
+HPC systems.
+
+### Why the data is scaled
+
+Weather variables differ by orders of magnitude: surface pressure is around
+100,000 Pa, while specific humidity stays below about 0.03 kg/kg. The
+`bridgescaler_transform` preblock rescales each variable with statistics fitted
+on your training data before the model sees it (by default a standard scaler:
+subtract the mean, divide by the standard deviation), and a
+`bridgescaler_transform` postblock converts the predictions back to physical
+units.
 
 ## 4. Start a training job
 
@@ -251,11 +310,96 @@ tensorboard --logdir <save_loc>/tensorboard
 Then open `http://localhost:6006` in your browser.
 On HPC you will need SSH port-forwarding — see [Monitoring with TensorBoard](tensorboard.md).
 
+## 6. Run a rollout
 
-## 6. Visualize a prediction
+Once training has produced a checkpoint, `credit rollout` steps the model forward
+autoregressively from a schedule of initial conditions and writes the forecasts
+to disk. The same config used for training drives inference. The `inference:`
+block controls which init times are run, how long each forecast is, and where
+output goes:
 
-Once at least one checkpoint exists, run a forward pass and produce a
-3-panel global map (truth | prediction | difference) for any field:
+```yaml
+inference:
+  run_mode: batch                   # batch (many init times) | single (one init time)
+  mode: none                        # none | ddp | fsdp
+  save_forecast: '/glade/derecho/scratch/$USER/CREDIT_runs/my_experiment/rollout'
+
+  batch_forecast:                   # used when run_mode: batch
+    forecast_length: "10d"          # total forecast duration per init time
+    first_init_date: "2020-01-01"   # must be within the data date range
+    last_init_date: "2020-01-10"
+    init_interval: "12h"
+
+  single_forecast:                  # used when run_mode: single
+    forecast_length: "10d"
+    start_datetime: "2020-06-01T00:00Z"
+```
+
+Rollout has no truth data, so if your training `postblocks:` include the
+`y_target_processed` target twin used by the `base` loss, give inference its own
+`inference.postblocks` chain without it (see
+[`example-end-to-end.yml`](https://github.com/NCAR/miles-credit/blob/main/config/gen_2/examples/example-end-to-end.yml)
+for a complete example).
+
+### Run locally
+
+```bash
+credit rollout -c my_experiment.yml
+```
+
+Set `run_mode: single` to run just the one forecast in `single_forecast`, which
+is a fast way to confirm the rollout works before launching a full batch.
+
+### Submit on NCAR HPC
+
+```bash
+# Preview the PBS script first
+credit submit --cluster casper -c my_experiment.yml --account <ACCOUNT_KEY> --mode rollout --gpus 1 --dry-run
+
+# Then submit
+credit submit --cluster casper -c my_experiment.yml --account <ACCOUNT_KEY> --mode rollout --gpus 1
+```
+
+Rollout jobs are independent, so there is no `afterok` chain like training.
+
+Output lands in `save_forecast/<YYYYMMDD_HHMMZ>/`, one subdirectory per init time,
+as NetCDF (or Zarr) files in physical units. `inference.output.group_by` sets the file
+granularity (one file per step, day, month, or whole run). These forecasts are the
+input for evaluation with
+[`credit metrics`](cli.md#credit-metrics--weatherbench2-style-evaluation) and
+for any downstream analysis.
+
+> **More detail**: [Inference guide](Inference.md) | `credit rollout --help`
+
+## 7. Reviewing the Output
+
+Training and rollout write their files to the paths set in the config. The
+comment on each line names the command that writes it.
+
+```text
+<scaler_path>              # credit preprocess: fitted scaler JSON, one per scaler preblock
+                           # (credit begin sets it to <save_loc>/standard_scaler.json)
+<save_loc>/                # credit train
+├── checkpoint.pt          # FSDP runs keep the weights in model_checkpoint.pt and optimizer_checkpoint.pt
+├── checkpoint_ema.pt      # only if trainer.use_ema is on
+├── training_log.csv
+├── tensorboard/           # only if trainer.use_tensorboard is on
+└── logs/                  # PBS job logs, only for jobs sent with credit submit
+<save_forecast>/           # credit rollout
+└── <YYYYMMDD_HHMMZ>/      # one subdirectory per init time
+    └── *.nc or *.zarr     # physical units; inference.output.group_by sets how many files
+```
+
+Rollout uses the same scaler file to normalize its inputs and convert
+predictions back to physical units.
+
+## 8. Visualize a prediction
+
+For a quick look at what the model has learned, `credit plot` loads the latest
+checkpoint, runs a single forward step on the first validation sample, and
+draws a 3-panel global map (truth | prediction | difference) for any field.
+It does not read rollout output, so you can use it during training as soon as
+one checkpoint exists:
 
 ```bash
 # Denormalised to physical units (K for temperature, Pa for pressure)
@@ -265,10 +409,13 @@ credit plot -c my_experiment.yml --field VAR_2T --denorm
 credit plot -c my_experiment.yml --field VAR_2T SP VAR_10U --denorm
 
 # Specific pressure level (index into your levels list)
-credit plot -c my_experiment.yml --field U --level 5 --denorm
+credit plot -c my_experiment.yml --field temperature --level 5 --denorm
 ```
 
-Plots are saved to `<save_loc>/plots/`. No GPU required — runs on CPU.
+`--denorm` runs the inverse scaler from your `postblocks.per_step` (or inverts the
+`era5_normalizer` preblock's mean/std files) to show physical units. `--field` takes the variable names from your `data.source` config (use the full key,
+e.g. `ERA5/prognostic/2d/VAR_2T`, if a short name is ambiguous). Plots are saved to
+`<save_loc>/plots/`. No GPU required — runs on CPU.
 
 **What to look for:**
 
@@ -276,12 +423,12 @@ Plots are saved to `<save_loc>/plots/`. No GPU required — runs on CPU.
 |---|---|
 | Recognisable weather patterns after ~10 epochs | Training is going well |
 | Uniform grey prediction | Too few epochs, or LR/normalisation problem |
-| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` preblock (or `mean_path` / `std_path` if using the gen1-style `era5_normalizer`) |
+| Loss > 100 or growing | Check `scaler_path` in the `bridgescaler_transform` pre/postblocks (or `mean_path` / `std_path` if using the `era5_normalizer` preblock) |
 | Small smooth difference map | Model is converging correctly |
 
 > **More detail**: `credit plot --help`
 
-## 7. Get help from the AI assistant
+## 9. Get help from the AI assistant
 
 `credit ask` is a unified AI assistant — it automatically runs in agent mode (reads files,
 runs commands, iterates) when Anthropic is available, or falls back to simple chat

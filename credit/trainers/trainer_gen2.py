@@ -14,7 +14,7 @@ from credit.datasets.gen_2.channel_utils import DEFAULT_SCHEMA_FILENAME, Channel
 from credit.datasets.gen_2.grid_utils import OUTPUT_GRID_SCHEMA_FILENAME, GridSchema
 from credit.losses import BaseLoss, effective_loss_name, is_crps_loss
 from credit.metrics import BaseCombinedMetric, BaseVariableMetric
-from credit.parallel.collectives import all_reduce_avg, clip_grad_norm_, total_grad_norm
+from credit.parallel.collectives import all_reduce_avg, clip_grad_norm_
 from credit.parallel.domain import (
     gather_spatial,
     get_domain_manager,
@@ -322,6 +322,10 @@ class TrainerERA5Gen2(BaseTrainer):
             )
 
         grad_accum_every = self.conf.get("trainer", {}).get("grad_accum_every", 1)
+        sn_guard = getattr(self, "sn_guard", None)
+        opt_step = epoch * -(-batches_per_epoch // grad_accum_every)  # optimizer steps before this epoch
+        if sn_guard is not None:
+            sn_guard.step = opt_step
 
         # Reseed the shared shuffle permutation each epoch. Without this the
         # sampler (now seeded identically on all ranks — required for disjoint
@@ -527,36 +531,17 @@ class TrainerERA5Gen2(BaseTrainer):
                     sync_replicated_gradients(self.model, _tp_group)
                 scaler.unscale_(optimizer)
                 if self.grad_max_norm == "dynamic":
-                    # Global L2 norm: sum SQUARED norms across ranks, then sqrt.
-                    # (Summing the norms themselves and sqrt-ing mixes units.)
-                    # DTensor grads (FSDP2 / native TP) go through the
-                    # mesh-grouped total_grad_norm, whose full_tensor()
-                    # reduction is already global — no extra all_reduce.
-                    # Plain grads keep the local sq-sum + SUM all_reduce; that
-                    # still over-counts replicated grads when tp/domain ranks
-                    # hold copies; acceptable for a clip threshold.
-                    from torch.distributed.tensor import DTensor
-
-                    plain, sharded = [], []
-                    for p in self.model.parameters():
-                        if p.grad is not None:
-                            (sharded if isinstance(p.grad, DTensor) else plain).append(p.grad.detach())
-                    sq_terms = []
-                    if plain:
-                        local_sq = torch.stack([g.norm(2) for g in plain]).square().sum()
-                        if self.distributed:
-                            dist.all_reduce(local_sq, op=dist.ReduceOp.SUM)
-                        sq_terms.append(local_sq)
-                    if sharded:
-                        sq_terms.append(total_grad_norm(sharded, 2.0).square())
-                    global_norm = torch.stack(sq_terms).sum().sqrt()
-                    clip_grad_norm_(self.model.parameters(), max_norm=global_norm)
+                    # Clip to a multiple of the recent typical global grad norm (credit.trainers.grad_clip).
+                    self.grad_clipper.clip_(self.model.parameters(), self.distributed)
                 elif self.grad_max_norm > 0.0:
                     clip_grad_norm_(self.model.parameters(), max_norm=self.grad_max_norm)
 
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad()
+                opt_step += 1
+                if sn_guard is not None:
+                    sn_guard.poll(opt_step)  # one small device-to-host copy; logs any spectral-norm recovery
 
                 if self.ema is not None:
                     self.ema.update(self.model)
@@ -623,6 +608,8 @@ class TrainerERA5Gen2(BaseTrainer):
         torch.cuda.empty_cache()
         gc.collect()
 
+        if sn_guard is not None:
+            results_dict.update(sn_guard.epoch_results())  # summed over ranks (every rank calls it)
         return results_dict
 
     # ------------------------------------------------------------------

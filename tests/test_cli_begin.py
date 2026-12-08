@@ -19,8 +19,10 @@ from credit.cli._begin import (
     _WB2_GRIDS,
     _build_config,
     _detect_system,
+    _inference_mode,
     _make_data,
     _padding_totals,
+    _parallelism_data,
     _parse_level,
     _pbs_config,
     _read_level_values,
@@ -219,10 +221,59 @@ def test_padding_totals_known_grid():
     assert h_total >= 0 and w_total >= 0
 
 
-def test_pbs_config_derecho():
+def test_pbs_config_derecho(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
     result = _pbs_config("ncar", "exp", nodes=2, gpus=4)
     assert result["nodes"] == 2 and result["ngpus"] == 4
     assert {"queue", "walltime", "mem", "job_name"} <= set(result)
+    assert result["mem"] == "auto"
+
+
+def test_pbs_config_writes_typed_account(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _prompt: "ABCD0001")
+    assert _pbs_config("derecho", "exp", nodes=1, gpus=4)["project"] == "ABCD0001"
+
+
+@pytest.mark.parametrize("env_account", [None, "ENV_ACCOUNT"])
+def test_pbs_config_blank_account_is_omitted(monkeypatch, env_account):
+    # A blank answer leaves the account out so `credit submit` resolves $PBS_ACCOUNT at submit time.
+    if env_account:
+        monkeypatch.setenv("PBS_ACCOUNT", env_account)
+    else:
+        monkeypatch.delenv("PBS_ACCOUNT", raising=False)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    result = _pbs_config("derecho", "exp", nodes=1, gpus=4)
+    assert "project" not in result and "account" not in result
+
+
+def test_perlmutter_blank_account_is_omitted(monkeypatch):
+    # An empty key would shadow $SLURM_ACCOUNT at submit time.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    result = _pbs_config("perlmutter", "exp", nodes=1, gpus=4)
+    assert "project" not in result and "account" not in result
+
+
+@pytest.mark.parametrize("env_account", [None, "m0000_g"])
+def test_perlmutter_account_prompt_reflects_slurm_account(monkeypatch, capsys, env_account):
+    # With $SLURM_ACCOUNT set the prompt offers it; without, the wizard says it's unset and asks.
+    if env_account:
+        monkeypatch.setenv("SLURM_ACCOUNT", env_account)
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "")
+    _pbs_config("perlmutter", "exp", nodes=1, gpus=4)
+    out = capsys.readouterr().out
+    if env_account:
+        assert f"$SLURM_ACCOUNT={env_account}" in prompts[0]
+        assert "not set" not in out
+    else:
+        assert "$SLURM_ACCOUNT is not set" in out
+        assert "default allocation" in prompts[0]
+
+
+def test_perlmutter_typed_account_is_written(monkeypatch):
+    answers = iter(["m0000_g", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+    assert _pbs_config("perlmutter", "exp", nodes=1, gpus=4)["project"] == "m0000_g"
 
 
 @pytest.mark.parametrize(
@@ -272,3 +323,51 @@ def test_python_dash_m_credit_cli_runs():
     )
     assert result.returncode == 0
     assert "check" in result.stdout
+
+
+def test_wxformer_simple_config_passes_check(tmp_path):
+    state = {**_state(_wb2_preset(sorted(_WB2_GRIDS)[0]), tmp_path), "model_type": "wxformer_simple"}
+    conf = _build_config(state)
+    assert conf["model"]["type"] == "wxformer_simple"
+    for key in ("channels", "levels", "image_height", "padding_conf", "input_only_channels"):
+        assert key not in conf["model"]
+    for key in ("dim", "depth", "global_window_size", "local_window_size", "cross_embed_kernel_size"):
+        assert isinstance(conf["model"][key], int), key
+    assert "cross_embed_strides" not in conf["model"] and "cross_embed_kernel_sizes" not in conf["model"]
+    assert _errors(conf) == []
+
+
+# ---------------------------------------------------------------------------
+# Distributed defaults (#491): a 1-GPU config must run without a launcher
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("total_gpus", "expected"), [(0, "none"), (1, "none"), (2, "ddp"), (8, "ddp")])
+def test_parallelism_data_default_follows_gpu_count(monkeypatch, total_gpus, expected):
+    monkeypatch.setattr(sys, "platform", "linux")
+    prompts = []
+    begin = sys.modules["credit.cli._begin"]  # `credit.cli._begin` the attribute is the command function
+    monkeypatch.setattr(begin, "_prompt", lambda msg, default: prompts.append(default) or default)
+    assert _parallelism_data(total_gpus) == expected
+    assert prompts == [expected]  # the default shown to the user
+
+
+def test_parallelism_data_is_none_on_macos(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _parallelism_data(8) == "none"
+
+
+@pytest.mark.parametrize(
+    ("system", "parallelism_data", "expected"),
+    [
+        ("ncar", "none", "none"),  # 1-GPU cluster config: rollout must not need torchrun
+        ("ncar", "ddp", "ddp"),
+        ("ncar", "fsdp2", "ddp"),  # rollout has no fsdp2 mode
+        ("perlmutter", "none", "none"),
+        ("local", "ddp", "none"),
+    ],
+)
+def test_inference_mode_follows_parallelism(tmp_path, system, parallelism_data, expected):
+    state = {**_state(_wb2_preset("64x32"), tmp_path / "run", system=system), "parallelism_data": parallelism_data}
+    assert _inference_mode(state) == expected
+    assert _build_config(state)["inference"]["mode"] == expected

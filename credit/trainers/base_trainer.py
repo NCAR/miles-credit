@@ -34,7 +34,9 @@ from tqdm import tqdm
 
 from credit.distributed import select_device
 from credit.models.checkpoint import TorchFSDPCheckpointIO, copy_checkpoint
+from credit.models.spectral_norm_guard import install as install_sn_guard
 from credit.scheduler import update_on_epoch
+from credit.trainers.grad_clip import AdaptiveGradClipper
 from credit.trainers.preflight import check_dataloader_startup, check_model_gpu_memory
 from credit.trainers.utils import cleanup, effective_mode
 
@@ -44,6 +46,21 @@ except ImportError:
     _SummaryWriter = None
 
 logger = logging.getLogger(__name__)
+
+
+def _epoch_mean(name: str, values: list) -> float:
+    """Mean of one results column over an epoch.
+
+    Loss columns use a plain mean so a NaN loss still shows. Metric columns skip
+    NaN batches: some metrics are undefined for some batches (R² for a constant
+    target), and one such batch should not blank the whole epoch.
+    """
+    if "loss" in name:
+        return float(np.mean(values))
+    arr = np.asarray(values, dtype=float)
+    finite = arr[~np.isnan(arr)]
+    return float(finite.mean()) if finite.size else float("nan")
+
 
 DEFAULT_DISPLAY_METRICS = ("rmse", "r2score", "bias")
 
@@ -350,6 +367,12 @@ class BaseTrainer(ABC):
 
         logger.info(f"Training metric: {self.training_metric} (direction: {'min' if self.direction is min else 'max'})")
 
+        # ---- Spectral-norm guard (#576) ----
+        # Swap every nn.utils.spectral_norm hook for a fail-safe one (credit/models/spectral_norm_guard.py) once,
+        # here, so every model and parallel mode gets it without per-model changes; names, buffers and the
+        # checkpoint format are unchanged. On by default; trainer.sn_guard: false turns it off.
+        self.sn_guard = install_sn_guard(self.model, conf, rank)
+
         # ---- EMA setup ----
         # FSDP2 is supported: EMATracker detects DTensor state and EMAs each
         # rank's local shard (elementwise, so identical to full-weight EMA);
@@ -369,6 +392,21 @@ class BaseTrainer(ABC):
         else:
             self.ema = None
         logger.info(f"Grad-max-norm: {self.grad_max_norm}")
+        # 'dynamic' = clip to a multiple of the recent typical grad norm (see
+        # credit.trainers.grad_clip); its EMA is resumed with the weights.
+        self.grad_clipper = None
+        if self.grad_max_norm == "dynamic":
+            # Plain grads are one identical copy per rank under DDP / domain
+            # parallelism; FSDP shards them. Tensor parallelism mixes the two.
+            no_tp = int(_p.get("tensor", 1)) == 1
+            replicated = self.mode in ("ddp", "none") and no_tp
+            self.grad_clipper = AdaptiveGradClipper.from_config(
+                trainer_conf,
+                replicated_grads=replicated,
+                world_invariant=replicated or (self.mode in ("fsdp", "fsdp2") and no_tp),
+            )
+            if self.load_weights and self.grad_clipper.load(self.save_loc):
+                logger.info(f"Resumed dynamic grad clipping state (step {self.grad_clipper.steps})")
 
         # ---- TensorBoard setup ----
         use_tb = trainer_conf.get("use_tensorboard", False)
@@ -457,7 +495,7 @@ class BaseTrainer(ABC):
             keys.extend(f"{phase}_{name}" for name in self.display_metrics)
         for key in keys:
             if results_dict.get(key):
-                parts.append(f"{key}: {np.mean(results_dict[key]):.6f}")
+                parts.append(f"{key}: {_epoch_mean(key, results_dict[key]):.6f}")
         if results_dict.get(f"{phase}_std"):
             parts.append(f"{phase}_std: {np.mean(results_dict[f'{phase}_std']):.6f}")
         if phase == "train":
@@ -491,6 +529,8 @@ class BaseTrainer(ABC):
           - ``False`` or ``[]``: combined aggregates only.
         """
         required_metrics = ["loss", *self.display_metrics, "forecast_len", "history_len"]
+        if getattr(self, "sn_guard", None) is not None:
+            required_metrics += ["sn_recoveries", "sn_reinits"]
 
         # Union across phases so validation-only keys are not dropped.
         all_names = list(
@@ -680,6 +720,8 @@ class BaseTrainer(ABC):
                 "unexpected keys until the checkpoint is remapped."
             )
         sched_state = scheduler.state_dict() if self.use_scheduler and scheduler is not None else None
+        if self.grad_clipper is not None and self.rank == 0:
+            self.grad_clipper.save(self.save_loc)
 
         if self.mode == "fsdp2":
             from credit.parallel.fsdp2 import fsdp2_optimizer_state_dict, fsdp2_state_dict
@@ -916,9 +958,9 @@ class BaseTrainer(ABC):
 
             for name in names:
                 if f"train_{name}" in train_results:
-                    results_dict[f"train_{name}"].append(np.mean(train_results[f"train_{name}"]))
+                    results_dict[f"train_{name}"].append(_epoch_mean(name, train_results[f"train_{name}"]))
                 if not self.skip_validation and f"valid_{name}" in valid_results:
-                    results_dict[f"valid_{name}"].append(np.mean(valid_results[f"valid_{name}"]))
+                    results_dict[f"valid_{name}"].append(_epoch_mean(name, valid_results[f"valid_{name}"]))
             results_dict["lr"].append(optimizer.param_groups[0]["lr"])
 
             # Update scheduler (epoch-level)
