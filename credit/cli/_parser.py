@@ -97,6 +97,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--backend", default="nccl", choices=["nccl", "gloo", "mpi"], help="Distributed backend (default: nccl)"
     )
+    p.add_argument(
+        "--from-stats",
+        nargs=2,
+        metavar=("MEAN_NC", "STD_NC"),
+        default=None,
+        help="Build the scalers from existing mean/std NetCDF files (e.g. a gen1 model's) instead of fitting them",
+    )
 
     # ---- train ----
     p = sub.add_parser("train", help="Train a CREDIT v2 model")

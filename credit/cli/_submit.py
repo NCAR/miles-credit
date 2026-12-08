@@ -45,6 +45,8 @@ def _preprocess(args: argparse.Namespace) -> None:
     from credit.applications.preprocess import main
 
     sys.argv = ["credit-preprocess", "-c", args.config, "--backend", args.backend]
+    if getattr(args, "from_stats", None):
+        sys.argv += ["--from-stats", *args.from_stats]
     main()
 
 

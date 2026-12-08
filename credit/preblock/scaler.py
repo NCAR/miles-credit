@@ -110,6 +110,135 @@ def combine_scaler_dicts(scaler_dicts):
     return combined
 
 
+def _standard_scaler_from_stats(mean, std, channels_last: bool = False) -> DStandardScalerTensor:
+    """A fitted standard scaler with one column per value of *mean* / *std* (flattened).
+
+    The variance is squared in float64, then stored in float32 like a fitted scaler's.
+    ``n_`` is set to 1 per column: it only weights a later refit, which a scaler built
+    from someone else's statistics has no sample count for anyway.
+    """
+    import numpy as np
+
+    mean64 = np.asarray(mean, dtype=np.float64).reshape(-1)
+    std64 = np.asarray(std, dtype=np.float64).reshape(-1)
+    sc = DStandardScalerTensor(channels_last=channels_last)
+    sc.mean_x_ = torch.tensor(mean64.astype(np.float32))
+    sc.var_x_ = torch.tensor((std64**2).astype(np.float32))
+    sc.x_columns_ = list(range(mean64.size))
+    sc.n_ = torch.ones(mean64.size, dtype=torch.float32)
+    sc._fit = True
+    return sc
+
+
+def _stats_for_variable(conf, var_key, n_levels, spatial, mean_ds, std_ds, mean_path):
+    """Return ``(mean, std)`` arrays for *var_key* from gen1-style mean/std datasets, shaped for its scaler."""
+    import numpy as np
+
+    source, _, dim, name = var_key.split("/", 3)
+    if name not in mean_ds.data_vars or name not in std_ds.data_vars:
+        raise KeyError(
+            f"'{name}' (for {var_key}) is not in both statistics files ({mean_path} and its std file). "
+            "Narrow the scaler block's `variables` to the variables the files cover."
+        )
+    mean, std = mean_ds[name], std_ds[name]
+    if mean.shape != std.shape:
+        raise ValueError(f"'{name}' has shape {mean.shape} in the mean file but {std.shape} in the std file.")
+
+    if spatial:
+        # Per-gridpoint statistics: one column per point, in the same row-major order
+        # the scaler block flattens the field in. The grid size is checked on the first batch.
+        if mean.size == 1:
+            raise ValueError(f"{var_key} is in `spatial_variables`, but its statistics are a single value.")
+    elif dim == "3d":
+        if mean.size != n_levels:
+            src_conf = conf["data"]["source"][source]
+            level_coord, levels = src_conf.get("level_coord", "level"), src_conf.get("levels")
+            if levels and level_coord in mean.dims:
+                mean, std = mean.sel({level_coord: levels}), std.sel({level_coord: levels})
+            if mean.size != n_levels:
+                raise ValueError(
+                    f"'{name}' has {mean.size} values in the statistics files, but {var_key} has {n_levels} "
+                    f"levels. Set data.source.{source}.levels to values of the files' '{level_coord}' "
+                    "coordinate so the matching levels can be selected."
+                )
+    elif mean.size != 1:
+        raise ValueError(
+            f"'{name}' has {mean.size} values in the statistics files, but {var_key} is scaled with one "
+            "mean/std. If they are per-gridpoint statistics, add the variable to the block's `spatial_variables`."
+        )
+
+    mean, std = np.asarray(mean.values, dtype=np.float64), np.asarray(std.values, dtype=np.float64)
+    if not (np.isfinite(mean).all() and np.isfinite(std).all() and (std > 0).all()):
+        raise ValueError(f"'{name}' has a non-finite mean or a std that is not positive in the statistics files.")
+    return mean, std
+
+
+def scaler_dict_from_stats(conf: dict, block: "BridgeScalerTransform", mean_path: str, std_path: str) -> dict:
+    """Build the scaler dict *block* would load, from gen1-style mean/std NetCDF files instead of a fit.
+
+    This is what ``credit preprocess --from-stats`` writes to the block's ``scaler_path``.
+    Variable keys come from the config's channel schema, filtered by the block's
+    ``variables`` and ``data_types``, exactly as the block would select them from a batch.
+    Each NetCDF variable is matched by short name (the last part of the key). Its values
+    are used as they are: one per level for a 3-D variable (selecting the source's
+    ``levels`` from the files' ``level_coord`` when the files have more), one for a 2-D
+    variable, and one per gridpoint for a variable in ``spatial_variables``.
+
+    Args:
+        conf: the full config dict.
+        block: the ``BridgeScalerTransform`` preblock to build the scaler for.
+        mean_path: NetCDF file of per-variable means.
+        std_path: NetCDF file of per-variable standard deviations.
+
+    Returns:
+        dict: ``{data_type: {source: {var_key: scaler}}}``, the layout ``save_scaler_dict`` writes.
+    """
+    import xarray as xr
+
+    from credit.datasets.gen_2.channel_utils import ChannelSchema
+
+    schema = ChannelSchema.from_config(conf)
+    layouts = {"input": schema.input_layout, "target": schema.target_layout}
+    data_types = list(block.data_types) if block.data_types is not None else ["input", "target"]
+
+    # A key-only stand-in for a batch, so the block's (partial) variable names expand as they would on data.
+    skeleton = {dt: {} for dt in data_types}
+    n_levels = {}
+    for dt in data_types:
+        for entry in layouts[dt]:
+            skeleton[dt].setdefault(entry["var_key"].split("/")[0], {})[entry["var_key"]] = None
+            n_levels[entry["var_key"]] = entry["n_levels"]
+    variables = _parse_variable_selection(block.variables, skeleton, data_types)
+    spatial = set(
+        _parse_variable_selection(block.spatial_variables, skeleton, data_types) if block.spatial_variables else []
+    )
+    if not variables:
+        raise ValueError(f"The scaler block's variables {block.variables} match no variable in the config's schema.")
+    if spatial - set(variables):
+        raise ValueError(
+            f"spatial_variables must also be selected by `variables` (missing: {spatial - set(variables)})."
+        )
+
+    channels_last = bool(block.scaler_params.get("channels_last", False))
+    scalers = {}
+    with xr.open_dataset(mean_path) as mean_ds, xr.open_dataset(std_path) as std_ds:
+        for var_key in variables:
+            mean, std = _stats_for_variable(
+                conf, var_key, n_levels[var_key], var_key in spatial, mean_ds, std_ds, mean_path
+            )
+            scalers[var_key] = _standard_scaler_from_stats(mean, std, channels_last)
+
+    # A variable that is both input and target shares one scaler, as in a fitted file.
+    return {
+        dt: {
+            source: {key: scalers[key] for key in keys if key in scalers}
+            for source, keys in skeleton[dt].items()
+            if any(key in scalers for key in keys)
+        }
+        for dt in data_types
+    }
+
+
 class BridgeScalerTransform(BasePreblock):
     """Scaling preblock using a dictionary of bridgescaler scalers to fit and transform CREDIT state dictionaries.
 
