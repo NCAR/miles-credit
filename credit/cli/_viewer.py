@@ -1,0 +1,32 @@
+"""``credit viewer`` — serve forecast output to a local autumnplot-gl web map."""
+
+import logging
+import socket
+
+logger = logging.getLogger(__name__)
+
+
+def _viewer(args) -> None:
+    try:
+        import uvicorn
+
+        from credit.viewer.server import create_app
+    except ImportError as e:
+        raise SystemExit(
+            f"credit viewer needs fastapi and uvicorn ({e}). Install with: pip install 'miles-credit[serve]'"
+        )
+
+    try:
+        app = create_app(args.path)
+    except FileNotFoundError as e:
+        raise SystemExit(str(e))
+
+    host, port = args.host, args.port
+    runs = app.state.store.runs()
+    print(f"Serving {len(runs)} run(s) from {args.path}")
+    print(f"  Open  http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
+    if host in ("127.0.0.1", "localhost"):
+        node = socket.gethostname().split(".")[0]
+        print("  On a remote host (Casper/Derecho), tunnel the port from your laptop:")
+        print(f"    ssh -L {port}:localhost:{port} {node}   # then open http://localhost:{port}")
+    uvicorn.run(app, host=host, port=port, log_level="info")

@@ -1,0 +1,72 @@
+# Forecast Viewer
+
+`credit viewer` serves forecast output to an interactive WebGL map built on
+[autumnplot-gl](https://github.com/tsupinie/autumnplot-gl) and
+[MapLibre GL JS](https://maplibre.org/). Fields are drawn on the GPU in your
+browser, so panning, zooming and changing colors never goes back to the server.
+
+This is separate from the [Forecast API Server](serve.md), which runs model
+inference on demand. The viewer only *reads* output that already exists.
+
+## Quick start
+
+```bash
+pip install miles-credit[serve]          # adds uvicorn (fastapi is a core dependency)
+
+credit rollout -c config.yml             # or: credit realtime ...
+credit viewer /path/to/save_dir          # opens a server on http://localhost:8000
+```
+
+On Casper or Derecho, run the viewer on the node that holds the data and tunnel the
+port to your laptop (the command prints the exact line):
+
+```bash
+ssh -L 8000:localhost:8000 <node>        # then open http://localhost:8000
+```
+
+The server binds to `127.0.0.1` by default; pass `--host 0.0.0.0` only on a network you
+trust, since the viewer has no authentication.
+
+## What it reads
+
+`PATH` is either a directory of run directories or a single run directory.
+
+| Source | Layout | Forecast hour from |
+|--------|--------|--------------------|
+| `credit rollout` (gen2 `ForecastWriter`) | `<PATH>/<YYYYMMDD_HHMMZ>/*.nc` or `*.zarr` | valid time minus the run's init time |
+| `credit realtime` | `<PATH>/<YYYY-MM-DDTHH>Z/pred_<init>Z_<FHR>.nc` | the `FHR` in the file name |
+
+Requirements on the data:
+
+- Regular latitude/longitude grid with 1-D `latitude`/`longitude` (or `lat`/`lon`) coordinates.
+  Curvilinear grids (for example HRRR) are not supported yet and return an error.
+- Latitude may run either direction and longitude may be 0-360; both are normalized.
+- Variables with a `level` dimension get a level selector. Gen2 output is on model levels,
+  so the selector lists level indices, not pressures.
+
+New files are picked up while a run is still being written; reload the page or change run
+to refresh the list of forecast hours.
+
+## Derived fields and units
+
+- `wind_speed` is offered when `U` and `V` exist with identical levels.
+- "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential `Z` as dam.
+
+MSLP and pressure-level interpolation (`credit.interp`) are not computed by the viewer.
+
+## HTTP API
+
+All read-only JSON; the static page is served at `/`.
+
+| Endpoint | Returns |
+|----------|---------|
+| `GET /api/runs` | `{"runs": [...]}`, newest first |
+| `GET /api/meta?run=R` | forecast hours and variables (`name`, `units`, `long_name`, `levels`) |
+| `GET /api/field?run=R&fhr=H&var=V[&level=L][&convert=true][&smooth=S]` | one 2-D field: base64 little-endian float32 `data`, `shape` `[n_lat, n_lon]` (south-to-north rows), `bounds`, `units`, `min`, `max` |
+
+## Browser requirements
+
+The page loads MapLibre GL JS and the basemap style from public CDNs, so the *browser*
+needs internet access (the server does not). autumnplot-gl 4.1.1 is vendored under
+`credit/viewer/static/vendor/autumnplot-gl/` (MIT license included). To use a different
+basemap, change the `BASEMAP` constant in `credit/viewer/static/index.html`.
