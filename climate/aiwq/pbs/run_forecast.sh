@@ -15,13 +15,15 @@
 #   CONDA_ENV  env with credit, aiwq and camulator_gen2 [the active conda env]
 #   W          where ICs, forcing, ensembles, products and logs go [/glade/derecho/scratch/$USER/aiwq_gen2]
 #   ACCOUNT    PBS project [$PBS_ACCOUNT, else NAML0001]
+#   QUEUE      PBS queue [casper]; casper@casper-pbs from NCAR's cron server (see pbs/cron_forecast.sh)
+#   NOTIFY_EMAIL  if set, PBS emails this address when a job aborts []
 #   NTASK      GPUs for the ensemble, at least 2 [8]
 #   GPU_TYPE   [v100]
 #   TF32       on|off [on]; V100s have no TF32, so it changes nothing there
 #   BATCH      members per GPU batch [8]
 #   TAG        output sub-directory of the ensemble and products [{model}_tf32, or {model}_fp32 with TF32=off]
 #   CONFIG     model config [climate/aiwq/configs/aiwq_{model}.yml]
-#   WEEKS      product weeks ["3 4"]
+#   WEEKS      product weeks ["3 4"]; "auto" makes the ones the thresholds file covers, warning about the rest
 #   Input paths (QTOT_RANGE, GEFS_ROOT, LIVE_ROOT, CESM_TEMPLATE, STATICS, THRESHOLDS): see pbs/paths.sh.
 # The code that runs is the checkout holding this script, also when CONDA_ENV is someone else's env.
 
@@ -48,6 +50,8 @@ CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 CONDA_ENV=${CONDA_ENV:-${CONDA_PREFIX:-}}
 source "$CODE/climate/aiwq/pbs/paths.sh"
 ACCOUNT=${ACCOUNT:-${PBS_ACCOUNT:-NAML0001}}
+QUEUE=${QUEUE:-casper}
+NOTIFY_EMAIL=${NOTIFY_EMAIL:-} # not MAIL: login shells set that to the mailbox path
 NTASK=${NTASK:-8}
 GPU_TYPE=${GPU_TYPE:-v100}
 TF32=${TF32:-on}
@@ -63,7 +67,7 @@ echo "AIWQ gen2 forecast: init $INIT, model $MODEL, output tag $TAG"
 echo "  code     $CODE (commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown))"
 echo "  env      $CONDA_ENV"
 echo "  output   $W"
-echo "  PBS      project $ACCOUNT, $NTASK x $GPU_TYPE"
+echo "  PBS      queue $QUEUE, project $ACCOUNT, $NTASK x $GPU_TYPE"
 
 # Checks: everything the jobs read, so a mistake shows up here instead of after a queue wait.
 case "$NTASK" in '' | *[!0-9]*) die "NTASK must be a number, not '$NTASK'" ;; esac
@@ -86,8 +90,9 @@ done
 [ ! -e "$W/ensembles/${DAY}_00/$TAG" ] ||
     die "$W/ensembles/${DAY}_00/$TAG already exists: move it away or choose another TAG"
 
-# Checkpoint, scalers, statics and the quintile thresholds for the requested weeks
-"$PY" - "$CONFIG" "$INIT" "$WEEKS" "$THRESHOLDS" <<'PY' || exit 1
+# Checkpoint, scalers, statics and the quintile thresholds for the requested weeks. The last line it prints is
+# WEEKS=<the weeks to make>.
+CHECK=$("$PY" - "$CONFIG" "$INIT" "$WEEKS" "$THRESHOLDS" <<'PY'
 import os
 import sys
 
@@ -97,8 +102,9 @@ import yaml
 
 from aiwq.products import week_start
 
-config, init, weeks, thresholds = sys.argv[1], pd.Timestamp(sys.argv[2]), sys.argv[3].split(), sys.argv[4]
-weeks = [int(w) for w in weeks]
+config, init, weeks, thresholds = sys.argv[1], pd.Timestamp(sys.argv[2]), sys.argv[3], sys.argv[4]
+auto = weeks == "auto"
+weeks = [3, 4] if auto else [int(w) for w in weeks.split()]
 with open(config) as f:
     conf = yaml.safe_load(f)
 
@@ -124,13 +130,21 @@ try:
         times = pd.DatetimeIndex(cut.indexes["time"])
 except OSError as err:
     sys.exit(f"run_forecast: cannot read the quintile thresholds {thresholds}: {err}")
-missing = [f"week {w} ({week_start(init, w):%Y-%m-%d})" for w in weeks if week_start(init, w) not in times]
-if missing:
+covered = [w for w in weeks if week_start(init, w) in times]
+missing = [f"week {w} ({week_start(init, w):%Y-%m-%d})" for w in weeks if w not in covered]
+if missing and not (auto and covered):
     sys.exit(
         f"run_forecast: the quintile thresholds end on {times[-1]:%Y-%m-%d}, so there are none for "
         f"{', '.join(missing)}. Set WEEKS to the weeks they cover (e.g. WEEKS=3)."
     )
+if missing:
+    print(f"  WARNING  the quintile thresholds end on {times[-1]:%Y-%m-%d}: no products for {', '.join(missing)}")
+print("WEEKS=" + " ".join(str(w) for w in covered))
 PY
+) || exit 1
+grep -v '^WEEKS=' <<<"$CHECK" || true
+WEEKS=$(sed -n 's/^WEEKS=//p' <<<"$CHECK")
+echo "  weeks    $WEEKS"
 
 VARS="CODE=$CODE,CONDA_ENV=$CONDA_ENV,W=$W,QTOT_RANGE=$QTOT_RANGE,GEFS_ROOT=$GEFS_ROOT,LIVE_ROOT=$LIVE_ROOT"
 VARS+=",CESM_TEMPLATE=$CESM_TEMPLATE,STATICS=$STATICS,THRESHOLDS=$THRESHOLDS,INIT=$INIT"
@@ -164,7 +178,8 @@ submit() { # submit <dry-run placeholder> <qsub arguments...>; prints the job id
 }
 
 [ "$DRY_RUN" = 1 ] && echo -e "\nDry run, nothing submitted. The commands:\n"
-COMMON=(-A "$ACCOUNT" -o "$W/logs/")
+COMMON=(-q "$QUEUE" -A "$ACCOUNT" -o "$W/logs/")
+[ -z "$NOTIFY_EMAIL" ] || COMMON+=(-m a -M "$NOTIFY_EMAIL")
 J1=$(submit ICS_JOB "${COMMON[@]}" -v "$VARS" climate/aiwq/pbs/build_ics.pbs)
 submitted+=("$J1")
 J2=$(submit ENSEMBLE_JOB "${COMMON[@]}" -J "0-$((NTASK - 1))" \
