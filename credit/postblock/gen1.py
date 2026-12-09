@@ -64,8 +64,7 @@ class PostBlock(nn.Module):
 
         # stochastic kinetic energy backscattering (SKEB)
         if post_conf.get("skebs", {}).get("activate", False):
-            # Imported here, not at module level: credit.skebs needs torch_harmonics and
-            # segmentation_models_pytorch, and every gen1 model imports this module.
+            # imported lazily: SKEBS needs the optional torch-harmonics dependency
             from credit.skebs import SKEBS
 
             logging.info("using SKEBS")

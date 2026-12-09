@@ -195,6 +195,16 @@ def test_adjust_surface_pressure_follows_the_hypsometric_equation():
     assert higher[0] < ps[0] < lower[0]
 
 
+def test_adjust_surface_pressure_uses_virtual_temperature():
+    """Moist air is lighter, so the same 500 m drop raises the pressure a little less than for dry air."""
+    ps, t_low, q = np.array([95000.0]), np.array([288.0]), np.array([0.015])
+    moist = adjust_surface_pressure(ps, np.array([500.0]), np.array([0.0]), t_low, q)
+    t_layer = 288.0 * (1.0 + 0.608 * 0.015) + 0.5 * STD_LAPSE_RATE * 500.0
+    np.testing.assert_allclose(moist, ps * np.exp(GRAVITY * 500.0 / (RD * t_layer)))
+    dry = adjust_surface_pressure(ps, np.array([500.0]), np.array([0.0]), t_low)
+    assert ps[0] < moist[0] < dry[0]
+
+
 def test_extrapolate_temperature_below_only_changes_levels_under_the_source():
     temperature = np.full((2, 1, 1), 280.0)
     pressure = np.array([90000.0, 101000.0]).reshape(2, 1, 1)
@@ -274,3 +284,9 @@ def test_load_target_surface_geopotential_checks_the_grid(tmp_path):
     ).to_netcdf(flipped)
     with pytest.raises(ValueError, match="latitude"):
         load_target_surface_geopotential(str(flipped), "PHIS", lat, lon)
+    wrong_shape = tmp_path / "phis_wrong_shape.nc"
+    xr.Dataset(
+        {"PHIS": (("latitude", "longitude"), np.ones((3, 2)))}, coords={"latitude": lon, "longitude": lat}
+    ).to_netcdf(wrong_shape)
+    with pytest.raises(ValueError, match=r"shape \(3, 2\), expected \(2, 3\)"):
+        load_target_surface_geopotential(str(wrong_shape), "PHIS", lat, lon)

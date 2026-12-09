@@ -1,5 +1,8 @@
 """HFLoss against the HF gen1 VariableTotalLoss2D and trainer behavior."""
 
+import re
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -65,6 +68,25 @@ def test_is_a_baseloss_for_trainer_dispatch(lat_file):
     loss = HFLoss(lat_file)
     assert isinstance(loss, BaseLoss)
     assert loss.log_variance is None
+
+
+def test_trainer_reads_only_attributes_hfloss_sets(lat_file):
+    """HFLoss skips BaseLoss.__init__, so it has only the attributes it sets itself.
+
+    Scan the gen2 trainer and train_gen2 for every ``<...>criterion.<attr>`` they read and
+    check HFLoss has each one, so a new BaseLoss attribute in those files fails here, not mid-run.
+    """
+    import credit
+
+    root = Path(credit.__file__).parent
+    sources = [root / "trainers" / "trainer_gen2.py", root / "applications" / "train_gen2.py"]
+    attrs = set()
+    for src in sources:
+        attrs |= set(re.findall(r"\b\w*criterion\.(\w+)", src.read_text()))
+    assert {"last_var_losses", "log_variance"} <= attrs, "the scan no longer finds the known attributes"
+    loss = HFLoss(lat_file)
+    missing = sorted(a for a in attrs if not hasattr(loss, a))
+    assert not missing, f"trainer reads {missing} from the loss, which HFLoss does not set"
 
 
 def test_pole_rows_use_the_hf_clamp(lat_file):

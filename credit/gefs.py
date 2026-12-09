@@ -7,6 +7,8 @@ from os.path import join, exists, getsize
 import os
 from scipy.sparse import csr_matrix
 import logging
+from typing import Optional
+
 import yaml
 from credit.interp import create_pressure_grid, interp_hybrid_to_hybrid_levels
 
@@ -16,13 +18,13 @@ STD_LAPSE_RATE = 0.0065  # K m-1
 
 
 def adjust_surface_pressure(
-    surface_pressure,
-    source_surface_height,
-    target_surface_height,
-    temperature_lowest,
-    specific_humidity_lowest=None,
-    lapse_rate=STD_LAPSE_RATE,
-):
+    surface_pressure: np.ndarray,
+    source_surface_height: np.ndarray,
+    target_surface_height: np.ndarray,
+    temperature_lowest: np.ndarray,
+    specific_humidity_lowest: Optional[np.ndarray] = None,
+    lapse_rate: float = STD_LAPSE_RATE,
+) -> np.ndarray:
     """Move surface pressure from the source model's terrain to the target model's terrain.
 
     Uses the hypsometric equation over the layer between the two surfaces. The layer temperature is the
@@ -48,8 +50,12 @@ def adjust_surface_pressure(
 
 
 def extrapolate_temperature_below(
-    temperature, target_pressure, source_lowest_pressure, source_lowest_temperature, lapse_rate=STD_LAPSE_RATE
-):
+    temperature: np.ndarray,
+    target_pressure: np.ndarray,
+    source_lowest_pressure: np.ndarray,
+    source_lowest_temperature: np.ndarray,
+    lapse_rate: float = STD_LAPSE_RATE,
+) -> np.ndarray:
     """Replace temperatures below the source model's lowest level with a constant-lapse-rate profile.
 
     ``interp_hybrid_to_hybrid_levels`` holds values constant outside the source column. Where the target
@@ -75,7 +81,7 @@ def extrapolate_temperature_below(
 
 def download_gefs_run(init_date_str: str, out_path: str, n_pert_members: int = 30):
     """
-    Download GEFS cube sphere netCDF files from AWS for a single initialization.
+    Download GEFS cube sphere netCDF files from Google Cloud Storage for a single initialization.
 
     Args:
         init_date_str: Initialization date in YYYY-MM-DD HHMM format or similar formats that pandas can handle.
@@ -328,20 +334,20 @@ def regrid_member(member_tiles, regrid_weights_file):
 
 
 def interpolate_vertical_levels(
-    regrid_ds,
-    member_path,
-    init_date_str,
-    member,
-    vertical_level_file,
-    surface_pressure_var="ps",
-    a_name="hyai",
-    b_name="hybi",
-    vert_dim="lev",
-    target_surface_geopotential=None,
-    surface_height_var="zh",
-    temperature_var="t",
-    humidity_var="sphum",
-):
+    regrid_ds: xr.Dataset,
+    member_path: str,
+    init_date_str: str,
+    member: str,
+    vertical_level_file: str,
+    surface_pressure_var: str = "ps",
+    a_name: str = "hyai",
+    b_name: str = "hybi",
+    vert_dim: str = "lev",
+    target_surface_geopotential: Optional[np.ndarray] = None,
+    surface_height_var: str = "zh",
+    temperature_var: str = "t",
+    humidity_var: str = "sphum",
+) -> xr.Dataset:
     """Interpolate regridded GEFS fields from GEFS hybrid levels to the destination model's hybrid levels.
 
     Args:
@@ -485,7 +491,7 @@ def rename_variables(ds, name_dict_file, meta_file, init_date_str):
     return new_ds
 
 
-def load_target_surface_geopotential(path, var_name, lat, lon):
+def load_target_surface_geopotential(path: str, var_name: str, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
     """Read the destination model's surface geopotential and check it sits on the regrid destination grid.
 
     Args:
@@ -509,18 +515,18 @@ def load_target_surface_geopotential(path, var_name, lat, lon):
 
 
 def process_member(
-    member,
-    member_path=None,
-    out_path=None,
-    init_date_str=None,
-    variables=None,
-    weight_file="",
-    vertical_level_file="",
-    rename_dict_file="",
-    meta_file="",
-    target_surface_geopotential_file="",
-    target_surface_geopotential_var="PHIS",
-):
+    member: str,
+    member_path: Optional[str] = None,
+    out_path: Optional[str] = None,
+    init_date_str: Optional[str] = None,
+    variables: Optional[list[str]] = None,
+    weight_file: str = "",
+    vertical_level_file: str = "",
+    rename_dict_file: str = "",
+    meta_file: str = "",
+    target_surface_geopotential_file: str = "",
+    target_surface_geopotential_var: str = "PHIS",
+) -> None:
     """Turn one GEFS member's cold-start tiles into a netCDF file on the destination grid and levels.
 
     Args:

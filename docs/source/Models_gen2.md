@@ -11,6 +11,10 @@ what each one does, the major changes from the CREDIT v1 (arXiv 2024) release,
 and an annotated example config. For the exact constructor arguments, follow the
 AutoAPI link in each section.
 
+More architectures (Aurora, Pangu-Weather, GraphCast, FourCastNet, SFNO, U-Net, and others) are available in
+the companion [credit-zoo](https://github.com/NCAR/credit-zoo) package; see
+[More models: credit-zoo](#more-models-credit-zoo) for how to use them.
+
 ## How variables become model channels
 
 All CREDIT models share one convention that is worth understanding before
@@ -30,7 +34,9 @@ the model how many channels fall into each group:
 
 A 3D variable contributes `levels` channels; a 2D variable contributes one. The
 totals must match the data — `credit check` verifies this for you, so run it
-before training.
+before training. Or use [WXFormer-Simple](#wxformer-simple)
+(`type: wxformer_simple`), which measures all of these from the data and needs
+none of them in the config.
 
 Two more concepts recur in every architecture:
 
@@ -213,10 +219,138 @@ model:
   change the grid, re-check the math or `credit check` will flag it.
 - **`padding_conf.mode: earth`** — keep this on for global models; it is the
   difference between a seamless globe and visible artifacts at the edges.
+- **`padding_conf.refresh_lon_halo`** (optional, off by default) — the earth
+  padding copies `pad_lon` columns once, at the input, and every convolution
+  then zero-pads the outer edge of the padded grid. Through the strided layers,
+  windowed attention and decoder that contamination reaches about 150–160
+  full-resolution columns inward, leaving a seam at the first/last column (0° E
+  on ERA5) that grows in rollouts. `refresh_lon_halo: true` rebuilds the
+  longitude halo from the real columns before every cross-embed layer, 3×3
+  conv and attention block. It adds no parameters (forward pre-hooks), so
+  checkpoints load unchanged. Needs `mode: earth`, a symmetric `pad_lon`, and
+  `pad_lon` and `image_width` divisible by the product of
+  `cross_embed_strides` (times `patch_width` with the cube embedding); not
+  compatible with domain parallelism. An omitted `pad_lon` means the
+  `TensorPadding` default of 40 columns, which no stride-2 WXFormer can
+  refresh, so set it explicitly. The 1° example above cannot turn it on:
+  with strides `[2, 2, 2, 2]` the width must be a multiple of 16, and 360 is
+  not.
+- **`padding_conf.pole_flip_vars` / `pole_flip_offsets`** (optional) — the
+  pole padding reflects the rows nearest each pole with a 180° shift, but the
+  eastward and northward wind components reverse sign across the pole. List
+  the vector components in `pole_flip_vars` (e.g.
+  `ERA5/prognostic/3d/u_component_of_wind` and
+  `ERA5/prognostic/3d/v_component_of_wind`) to
+  negate them in the pole rows. Because the flip acts on normalized inputs,
+  `pole_flip_offsets: auto` (the default) applies z → −z − 2μ/σ with μ, σ from
+  the input scaler; give an explicit dict for non-standardizing scalers.
+
+  A 0.25° ERA5 example that passes `credit check` (the geometry of
+  `config/gen_2/examples/wxformer_era5_025deg_6hr.yml`):
+
+  ```yaml
+  model:
+    type: wxformer_base
+    image_height: 721
+    image_width: 1440                  # 1440 / 16 = 90
+    cross_embed_strides: [2, 2, 2, 2]  # longitude downsampling 2*2*2*2 = 16
+    global_window_size: [10, 5, 2, 1]
+    local_window_size: 10
+    padding_conf:
+      activate: True
+      mode: earth
+      pad_lat: [40, 40]
+      pad_lon: [80, 80]                # 80 / 16 = 5 halo columns at the coarsest stage
+      refresh_lon_halo: true
+      pole_flip_vars:
+        - ERA5/prognostic/3d/u_component_of_wind
+        - ERA5/prognostic/3d/v_component_of_wind
+      pole_flip_offsets: auto          # needs an input bridgescaler_transform; else give offsets
+  ```
 
 WXFormer also has ensemble and diffusion variants that reuse this backbone —
 `crossformer-ensemble` (noise-injection ensembles) and `crossformer-diffusion`
 (a score/diffusion model). See [Ensemble Training](Ensembles.md).
+
+### WXFormer-Simple
+
+**AutoAPI:** {py:obj}`credit.models.wxformer.wxformer_simple.WXFormerSimple` &nbsp;·&nbsp; **Config type:** `wxformer_simple`
+
+The same CrossFormer U-Net as WXFormer, minus every config key that repeats what
+the `data:` block already says. You give only the architecture; the model
+measures the rest from the first preprocessed batch:
+
+| Measured | From |
+|---|---|
+| input channels, `frames` | the concatenated input `x` (`B, C, T, H, W`) |
+| output channels | the concatenated target `y` |
+| grid height and width | the last two dimensions of `x` |
+| boundary padding | the smallest pad that makes the padded grid a multiple of `lcm` over stages *k* of `2^(k+1) × lcm(local_window_size, global_window_size / 2^k)` |
+
+`credit train` builds the model from one real sample right after creating it,
+before compiling, wrapping it for DDP/FSDP2, creating the optimizer, or taking
+the EMA snapshot. Every rank uses the same seed, so every rank gets identical
+weights. Calling the model on a batch in a notebook builds it too, but then set
+`output_channels` (the model cannot tell from the input alone how much to
+predict), or call `model.materialize(x, y)`.
+
+The resolved hyperparameters, including every default and every measured value,
+are written to **`save_loc/model_hparams.yml`**. Rollout and `credit plot`
+rebuild the model from that file rather than from the config. Later edits to the
+config or to this model's defaults therefore cannot silently change a trained
+model; if the config's model block differs, a warning lists the differences and
+the saved values are used. Keep `model_hparams.yml` next to the checkpoint when
+you copy a run.
+
+Every architecture setting is a single number. The four encoder stages are
+derived from it: each stage halves the grid (stride 2, fixed) and doubles the
+channels, which is what the decoder's skip connections need.
+
+| Setting (default) | Stage *k* = 0, 1, 2, 3 |
+|---|---|
+| `dim` (64) | `dim × 2^k` → 64, 128, 256, 512 |
+| `depth` (4) | `depth` blocks in every stage |
+| `global_window_size` (8) | `global_window_size / 2^k` → 8, 4, 2, 1 (must be a multiple of 8) |
+| `local_window_size` (4) | the same in every stage |
+| `cross_embed_kernel_size` (32), `cross_embed_num_kernels` (unset) | stage 0: powers of two ending at `cross_embed_kernel_size`; stages 1–3: 2, 4 |
+
+The kernel settings follow the original CrossFormer layout: stage 0 is a wide
+multi-scale stem and the later stages are two-scale patch merges. Give one
+number, `cross_embed_kernel_size`, and the stem runs from 4 up to it (32 gives
+4, 8, 16, 32, the WXFormer default; 16 gives 4, 8, 16). Add
+`cross_embed_num_kernels` to choose how many stem kernels there are instead
+(32 with 2 gives 16, 32; 32 with 5 gives 2, 4, 8, 16, 32). The largest kernel
+must be a power of two of at least 4, and the smallest at least 2. Per-stage
+lists, `cross_embed_kernel_sizes`, and `cross_embed_strides` are rejected with a
+message naming the single-number setting to use.
+
+```yaml
+model:
+  type: "wxformer_simple"
+  dim: 32                       # stage widths 32, 64, 128, 256
+  depth: 4                      # blocks per stage
+  global_window_size: 8         # 8, 4, 2, 1 across the stages
+  local_window_size: 4
+  cross_embed_kernel_size: 32   # stem kernels 4, 8, 16, 32; later stages 2, 4
+  use_spectral_norm: True       # with these windows: pad to a multiple of 64
+  padding:                      # a policy, not pad sizes
+    mode: earth                 # earth (default), mirror, or none
+    min_pad_lat: 0              # at least this many cells per side
+    min_pad_lon: 0
+```
+
+With these settings a 181×360 grid is padded to 192×384, and 721×1440 to
+768×1472. `credit check` reports the channel counts it expects the model to
+measure, and the padding when the grid size is known. Leftover keys such as
+`levels`, `channels`, or `image_height` trigger a warning and are otherwise
+ignored, but if they disagree with the data the model refuses to build. A full
+runnable example is `config/gen_2/examples/wxformer-simple.yml`, and
+`credit begin` offers `wxformer_simple` as a model choice.
+
+`wxformer_simple` is a separate model type: it is not meant to load
+`wxformer`/`wxformer_base` checkpoints, it has no patch embedding
+(`patch_height`/`patch_width` > 1), and it does not run Gen 1 postblocks
+(`post_conf`).
 
 ---
 
@@ -273,6 +407,12 @@ CAMulator with `tracer_fixer`, `global_mass_fixer`, `global_water_fixer`, and
 `global_energy_fixer` to conserve physical budgets across long climate rollouts
 (see [Postblocks](postblocks_gen2.md)).
 
+To reproduce the released Hugging Face CAMulator checkpoint
+([huggingface.co/willychap/camulator](https://huggingface.co/willychap/camulator)) in the gen2 trainer and
+`rollout_gen2`, use the [`camulator_gen2`](https://github.com/NCAR/miles-credit/tree/main/climate/camulator_gen2) package in `climate/camulator_gen2/`. It adds the
+HF-specific tracer fixer, water penalty, loss and layer freezing as custom objects, and ships
+`configs/camulator_hf.yml`; see its README for the HF-to-gen2 mapping and how to compare runs.
+
 ---
 
 ## Swin Transformer
@@ -324,44 +464,64 @@ global grids.
 
 ---
 
-## U-Net
+## U-Net (moved to credit-zoo)
 
-**AutoAPI:** {py:obj}`credit.models.unet.SegmentationModel` &nbsp;·&nbsp; **Config type:** `unet`
-
-A convolutional **U-Net** built on the `segmentation-models-pytorch` library. It
-is a pure convolutional encoder–decoder with skip connections — no attention —
-which makes it fast, memory-light, and a strong, simple baseline. The encoder can
-be any backbone that library supports (e.g. a ResNet), optionally with pretrained
-weights.
-
-The config is minimal: point `architecture` at a supported decoder/encoder pair.
-An optional `rk4_integration: True` wraps the network in a 4th-order Runge–Kutta
-time step for smoother integration.
+The `unet` (`SegmentationModel`) and `unet_downscaling` (`DownscalingSegmentationModel`) models are built on
+`segmentation-models-pytorch`. They now live in [credit-zoo](https://github.com/NCAR/credit-zoo) so core
+CREDIT does not depend on that library. The classes and their arguments are unchanged, so existing
+checkpoints load as before. Install credit-zoo and register the model through `custom_objects`:
 
 ```yaml
+custom_objects:
+  unet:
+    object_type: model
+    module_path: credit_zoo.models.unet.unet
+    module_name: SegmentationModel
+
 model:
   type: "unet"
-  image_height: 640
-  image_width: 1280
-  frames: 2
-  levels: 15
-  channels: 4
-  surface_channels: 7
-  input_only_channels: 3
-  output_only_channels: 0
-
-  rk4_integration: False
-  architecture:
-    name: "unet"              # unet, unet++, manet, fpn, deeplabv3+, …
-    encoder_name: "resnet34"  # any segmentation-models-pytorch encoder
-    encoder_weights: "imagenet"
+  # ... same arguments as before; see config/unet.yml in credit-zoo
 ```
 
-**Pointers:** `architecture.name` picks the decoder family and
-`architecture.encoder_name` the backbone; these are the main capacity/quality
-levers. Use `encoder_weights: "imagenet"` to warm-start from pretrained weights,
-or `null` to train from scratch. Turn on `rk4_integration` if you want a more
-stable time-stepping scheme at extra cost.
+A config that still says `model.type: unet` without this block fails with the snippet above in the error
+message, and `credit check` reports it.
+
+---
+
+## More models: credit-zoo
+
+[credit-zoo](https://github.com/NCAR/credit-zoo) is a companion package of community and reference
+architectures that plug into CREDIT, including Aurora, Pangu-Weather, GraphCast, FourCastNet, SFNO, FuXi-ENS,
+ClimaX, Stormer, and the U-Net models. They train and roll out through the same `credit` CLI and config
+pipeline as the built-in models. See the
+[credit-zoo model reference](https://github.com/NCAR/credit-zoo/blob/main/credit_zoo/models/MODELS.md)
+for the full list.
+
+credit-zoo is not on PyPI yet. Install it from GitHub alongside CREDIT:
+
+```bash
+pip install git+https://github.com/NCAR/credit-zoo.git
+```
+
+A zoo model is an ordinary CREDIT model registered from an external package, so you add it with a
+[`custom_objects:`](Custom.md) block. The key you choose becomes the `model.type`:
+
+```yaml
+custom_objects:
+  aurora:                                   # the key you use in model.type
+    object_type: model
+    module_path: credit_zoo.models.aurora.model   # importable module containing the class
+    module_name: CREDITAurora                     # class name
+
+model:
+  type: "aurora"
+  # ... constructor arguments for the model
+```
+
+You don't need to import anything by hand: `load_model` reads `custom_objects` and imports the module.
+Each model has a ready-to-run example config in credit-zoo's
+[`config/`](https://github.com/NCAR/credit-zoo/tree/main/config) directory with the `custom_objects` block
+already filled in. Run `credit check -c your_config.yml` to confirm the class resolves before you train.
 
 ---
 
@@ -369,6 +529,8 @@ stable time-stepping scheme at extra cost.
 
 - **WXFormer** — the default choice for weather forecasting; best skill, most
   actively developed.
+- **WXFormer-Simple** — the same network, with the data-dependent settings
+  measured instead of configured; a good default for new configs.
 - **WXFormerColumn** — experimental; try it when global teleconnections or
   vertical coupling matter and you can afford the extra cost.
 - **CubedWXFormer** — experimental; WXFormer on a CESM cubed-sphere SE grid,
@@ -376,8 +538,9 @@ stable time-stepping scheme at extra cost.
 - **CAMulator** — climate emulation with conservation constraints.
 - **Swin** — a lighter transformer backbone for comparison or constrained
   hardware.
-- **U-Net** — the fastest, simplest baseline; no attention.
+- **U-Net** (via credit-zoo) — the fastest, simplest baseline; no attention.
 
 Other registered backbones (FuXi, a graph transformer, and downscaling and WRF
 variants) are available as `model.type` keys; see the API reference for their
-arguments.
+arguments. For published architectures beyond these, check
+[credit-zoo](https://github.com/NCAR/credit-zoo) before writing your own.

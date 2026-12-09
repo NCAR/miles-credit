@@ -29,10 +29,9 @@ dependencies = [
     "numcodecs",
     "echo-opt",
     "bridgescaler",
-    "segmentation-models-pytorch",
     "haversine",
     "pvlib",
-    "torch-harmonics<0.9",
+    "timm",
     "torch_geometric",
     "torchmetrics",
     "fsspec",
@@ -55,7 +54,17 @@ docs = ["sphinx",
     "sphinx-book-theme",
     "sphinx-design"]
 
-develop = ["pre-commit",
+# Spherical-harmonic features: SKEBS postblock, SphericalNoise, pole/diffusion filter,
+# spectral verification. torch-harmonics 0.9.2+ ship wheels pinned to one torch minor
+# (0.9.4 needs torch 2.14). 0.8.0 ships only as source and is compiled against the installed
+# torch, so it is the fallback for other torch versions (0.8.1 was yanked). 0.9.0/0.9.1
+# declare torch>=2.6 but load extensions built for an older torch, so they install on newer
+# torch and then fail to import; they are excluded.
+spectral = ["torch-harmonics>=0.8,!=0.9.0,!=0.9.1",
+    "segmentation-models-pytorch"]
+
+develop = ["miles-credit[spectral]",
+    "pre-commit",
     "sphinx",
     "sphinx-autoapi",
     "myst_parser",
@@ -128,6 +137,8 @@ convention = "google"
 
 [tool.pytest.ini_options]
 addopts = "--continue-on-collection-errors"
-# tests/manual holds HPC/multi-GPU/MPI tests that CI runners can't run; never collect them.
-norecursedirs = ["tests/manual"]
-
+# pytest tests which should not be collected by default:
+norecursedirs = [
+    "tests/manual",  # HPC/multi-GPU/MPI tests that CI runners can't run
+    "tests/CI_GH_HOSTED",  # Uses artifacts made during ci-gh-hosted.yml
+]

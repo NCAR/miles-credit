@@ -17,6 +17,8 @@ writing ``y_pred`` (what validation scores). See ``configs/camulator_hf.yml``.
 """
 
 import os
+from collections.abc import Mapping, Sequence
+from typing import Optional, Union
 
 import torch
 import xarray as xr
@@ -60,17 +62,17 @@ class HFLoss(BaseLoss):
 
     def __init__(
         self,
-        latitude_weights,
-        pred_key="y_pred_hf",
-        valid_pred_key="y_pred",
-        target_key="y",
-        penalty_key="water_conservation_loss",
-        water_penalty_weight=0.1,
-        latitude_weight_power=0.4,
-        variable_weights=None,
-        train_loss="mse",
-        valid_loss="mae",
-    ):
+        latitude_weights: str,
+        pred_key: str = "y_pred_hf",
+        valid_pred_key: str = "y_pred",
+        target_key: str = "y",
+        penalty_key: str = "water_conservation_loss",
+        water_penalty_weight: float = 0.1,
+        latitude_weight_power: float = 0.4,
+        variable_weights: Optional[Mapping[str, Union[float, Sequence[float]]]] = None,
+        train_loss: str = "mse",
+        valid_loss: str = "mae",
+    ) -> None:
         nn.Module.__init__(self)  # BaseLoss.__init__ needs a channel schema this loss does not use
         for name, value in (("train_loss", train_loss), ("valid_loss", valid_loss)):
             if value not in _ELEMENTWISE:
@@ -84,7 +86,10 @@ class HFLoss(BaseLoss):
         self.train_loss = train_loss
         self.valid_loss = valid_loss
         self._channel_weights = None  # built from the batch's channel map on the first call
-        # attributes the gen2 trainer / train_gen2 read from a BaseLoss
+        # BaseLoss.__init__ is skipped, so set by hand the BaseLoss attributes that callers read:
+        #   log_variance     credit/applications/train_gen2.py (adds it to the optimizer when not None)
+        #   last_var_losses  credit/trainers/trainer_gen2.py (per-variable train/valid log columns)
+        # test_trainer_reads_only_attributes_hfloss_sets fails if either file starts reading another one.
         self.log_variance = None
         self.last_var_losses = {}
 

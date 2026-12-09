@@ -284,8 +284,8 @@ postblocks:
     tracer_fixer:
       type: hf_tracer_fixer
       args:
-        mean_path: /glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
-        std_path: /glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+        mean_path: /glade/campaign/cisl/aiml/credit/cesm_exercise/normalization/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+        std_path: /glade/campaign/cisl/aiml/credit/cesm_exercise/normalization/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
         tracer_vars:
           - CESM/prognostic/3d/Qtot
           - CESM/diagnostic/2d/PRECT
@@ -329,7 +329,7 @@ postblocks:
     mass_fixer: &mass_fixer
       type: global_mass_fixer
       args:
-        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        save_loc_physics: /glade/campaign/cisl/aiml/credit/cesm_exercise/static/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
         lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
         grid_type: sigma
         midpoint: true
@@ -348,7 +348,7 @@ postblocks:
     water_fixer:
       type: hf_water_fixer
       args: &water_args
-        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        save_loc_physics: /glade/campaign/cisl/aiml/credit/cesm_exercise/static/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
         lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
         grid_type: sigma
         midpoint: true
@@ -360,7 +360,7 @@ postblocks:
     energy_fixer_updown: &energy_fixer_updown
       type: global_energy_fixer_updown
       args:
-        save_loc_physics: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+        save_loc_physics: /glade/campaign/cisl/aiml/credit/cesm_exercise/static/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
         lon_lat_level_name: [lon2d, lat2d, hyai, hybi]
         grid_type: sigma
         midpoint: true
@@ -410,7 +410,7 @@ postblocks:
 loss:
   type: hf_loss
   args:
-    latitude_weights: /glade/campaign/cisl/aiml/wchapman/MLWPS/STAGING/f.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
+    latitude_weights: /glade/campaign/cisl/aiml/credit/cesm_exercise/static/f.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc
     latitude_weight_power: 0.4
     variable_weights: {TREFHT: 3.0, PRECT: 3.0, QFLX: 3.0}
     pred_key: y_pred_hf
@@ -436,8 +436,8 @@ inference:
       tracer_fixer:
         type: hf_tracer_fixer
         args:
-          mean_path: /glade/derecho/scratch/wchapman/b_credit_runs/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
-          std_path: /glade/derecho/scratch/wchapman/b_credit_runs/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+          mean_path: /glade/campaign/cisl/aiml/credit/cesm_exercise/normalization/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
+          std_path: /glade/campaign/cisl/aiml/credit/cesm_exercise/normalization/std_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc
           tracer_vars:
             - CESM/prognostic/3d/Qtot
             - CESM/diagnostic/2d/PRECT

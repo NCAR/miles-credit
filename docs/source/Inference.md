@@ -100,8 +100,14 @@ Key behaviors:
 
 - **`run_mode`** selects `batch` (a schedule of init times from `batch_forecast`)
   or `single` (one init time from `single_forecast.start_datetime`). The CLI flags
-  `--run-mode`, `--init-time`, and `--save-dir` override the corresponding config
-  entries; `--init-time` implies `run_mode: single`.
+  `--run-mode`, `--init-time`, `--save-dir`, and `-m/--mode` override the corresponding
+  config entries; `--init-time` implies `run_mode: single` (combining it with
+  `--run-mode batch` is an error). `--init-time` takes a naive UTC ISO 8601 time such as
+  `2020-06-01T00`; a `Z`/`+00:00` suffix is accepted, other offsets are rejected.
+- **`mode`** is the distributed backend (`none` | `ddp` | `fsdp`), independent of
+  `run_mode`. `ddp`/`fsdp` need one process per GPU from a launcher (`torchrun` or
+  `mpiexec`); a plain `credit rollout` is a single process, so pass `-m none` to run a
+  config whose `mode` is `ddp` without one.
 - **`noise_scale`** (optional) multiplies the learned noise amplitude of every
   Stochastic Decomposition Layer in an SDL ensemble model before the rollout:
   `0.0` gives the deterministic mean member, and leaving it unset (or `1.0`) keeps
@@ -168,16 +174,25 @@ credit plot -c my_experiment.yml --field VAR_2T \
 Each PNG is saved to `<save_loc>/plots/` and shows **truth | prediction | difference**
 as a global map.
 
-`--denorm` converts outputs from normalised (σ) units to physical units using the
-mean and std files from your config — e.g. Kelvin for temperature, Pascals for surface
-pressure. Without `--denorm` the colourbar is in standard-deviation units, which is
-useful for diagnosing normalisation issues but harder to interpret at a glance.
+`--denorm` converts outputs from normalised (σ) units to physical units by running the
+inverse scaler (and any `exp_transform`/`square_transform`) from your config's
+`postblocks.per_step` — e.g. Kelvin for temperature, Pascals for surface pressure. A config
+that normalizes with the `era5_normalizer` preblock is inverted from its `mean_path`/`std_path`
+files instead. Don't add an inverse scaler to `postblocks.per_step` only for plotting: that is
+also the training chain, and it changes what the loss scores.
+Without `--denorm` the colourbar is in standard-deviation units, which is useful for
+diagnosing normalisation issues but harder to interpret at a glance.
+
+`--field` takes the variable names from your `data.source` config (so `2m_temperature`
+if that is what your config calls it), or the full key such as `ERA5/prognostic/2d/VAR_2T`.
+This works for any data source, with or without `--denorm`. A name that is not found prints
+the list of available fields, and a short name shared by two sources asks for the full key.
 
 **What to look for:**
 
 | Symptom | Likely cause |
 |---------|-------------|
-| Loss > 100 or NaN | Normalisation broken — check mean/std paths |
+| Loss > 100 or NaN | Normalisation broken — check `scaler_path` in the scaler pre/postblocks |
 | Prediction is uniform (no structure) | Too few epochs or learning rate too high |
 | Tiling / grid artefacts in prediction | Normal at early epochs for window-based models; disappears with training |
 | Difference panel is smooth and small | Training is going well |
@@ -286,15 +301,17 @@ predict:
 #### Running locally
 
 ```bash
-# Deterministic rollout (reads ensemble_size from config)
+# Rollout using the inference: settings from the config
 credit rollout -c config.yml
 
-# Ensemble rollout — override ensemble_size from the CLI
-credit rollout -c config.yml --ensemble-size 50
+# Single process, even if the config sets inference.mode: ddp
+credit rollout -c config.yml -m none
 
-# Multi-GPU on a single node
-credit rollout -c config.yml -m ddp
+# Multi-GPU on a single node (one process per GPU via torchrun)
+torchrun --standalone --nproc-per-node=4 -m credit.applications.rollout_gen2 -c config.yml
 ```
+
+On Casper/Derecho, `credit submit --mode rollout` (below) generates this launch for you.
 
 #### Submitting PBS jobs
 
@@ -302,7 +319,7 @@ Use `credit submit` to submit rollout jobs to the cluster. `--mode rollout` swit
 training submission to rollout submission (rollout jobs are independent — no afterok chain).
 
 ```bash
-# Submit a rollout job on Casper (deterministic or ensemble — set by config)
+# Submit a rollout job on Casper
 credit submit --cluster casper -c config.yml --mode rollout
 
 # Set GPU count at submission time
@@ -315,8 +332,7 @@ credit submit --cluster casper -c config.yml --mode rollout --dry-run
 `--jobs N` submits N parallel PBS rollout jobs, but per-job init-time subsetting is not yet
 implemented for gen2 configs: each job currently runs the full set of init times, so `N > 1`
 submits N redundant copies rather than splitting the work. Leave it at the default (`--jobs 1`)
-for now. `ensemble_size` in the config (or `--ensemble-size` at the CLI) is independent and
-controls how many ensemble members are run per init time.
+for now. Ensemble rollout (`ensemble_size` / `--ensemble-size`) is not yet supported for gen2.
 
 #### Multi-node rollout (MPI)
 

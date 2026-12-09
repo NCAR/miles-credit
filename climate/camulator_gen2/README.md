@@ -30,8 +30,17 @@ credit train -c climate/camulator_gen2/configs/camulator_hf.yml
 credit rollout -c climate/camulator_gen2/configs/camulator_hf.yml   # checkpoint in save_loc as checkpoint.pt
 ```
 
-The config points at the NCAR glade copies of the data, statistics and statics. The mean/std and statics files also
-ship with the HF assets.
+The config points at the NCAR glade copies of the data, statistics and statics, all under
+`/glade/campaign/cisl/aiml/credit/cesm_exercise/`:
+
+| File | Used by |
+|---|---|
+| `normalization/mean_6h_Coupled_1980_2014_32lev_1.0deg_ERA5scaled_F32_Qtot_Mixed_Modal.nc` (+ `std_...`) | `HFTracerFixer`, `make_scaler` |
+| `static/b.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc` | mass, water and energy fixers (`save_loc_physics`) |
+| `static/f.e21.CREDIT_climate.statics_1.0deg_32levs_latlon_F32_hyai_fixed.nc` | `HFLoss` latitude weights |
+| `scaler_spatial_PS.json` | scaler preblock and inverse scaler |
+
+The mean/std and statics files also ship with the HF assets, so off glade, point those paths at your download.
 
 ## What reproduces what
 
