@@ -32,6 +32,8 @@
 # The code that runs is the checkout holding this script, also when CONDA_ENV is someone else's env.
 
 set -euo pipefail
+# module load conda
+# conda activate /glade/work/cbecker/conda-envs/credit-aiwq
 
 usage() {
     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -61,7 +63,7 @@ GPU_TYPE=${GPU_TYPE:-v100}
 TF32=${TF32:-on}
 BATCH=${BATCH:-8}
 TAG=${TAG:-${MODEL}_$([ "$TF32" = on ] && echo tf32 || echo fp32)}
-CONFIG=${CONFIG:-climate/aiwq/configs/aiwq_${MODEL}.yml}
+CONFIG=${CONFIG:-climate/aiwq/configs/aiwq_kjmayer_${MODEL}.yml}
 DRY_RUN=${DRY_RUN:-0}
 SUBMIT=${SUBMIT:-0}
 PY=$CONDA_ENV/bin/python

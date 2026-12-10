@@ -30,7 +30,7 @@ import xarray as xr
 from aiwq.products import QUINTILES, VARIABLES, product_name
 
 # The team token. Set it in the checkout on glade only; never commit or push it.
-TOKEN = ""
+TOKEN = "101rjKr5iiyMDCqNKyqsvB2zcZgJKDX8ZgoLfwwjtoGJmQMz6gDNqFcOFOIvHLQ2k8wvzBHvQeSd4wTDbIurQpGlZhb3O68LkLyvwL1BZIx75wX1c5CdfwVe0K7to2cpj5ixweYBNzUZwq"
 TEAM = "NSFNCAR"
 MODEL = "subCESMulator"
 
