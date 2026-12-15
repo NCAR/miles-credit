@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CREDIT forecast viewer</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
   :root { --bg:#fff; --fg:#1b1f24; --panel:#ffffffee; --line:#d0d7de; --accent:#1f6feb; }
@@ -63,7 +64,7 @@ const el = { run:$("run"), var:$("var"), level:$("level"), levelLabel:$("levelLa
              fhrLabel:$("fhrLabel"), play:$("play"), convert:$("convert"), opacity:$("opacity"),
              status:$("status"), legend:$("legend") };
 
-const state = { meta:null, hours:[], layerId:null, req:0, timer:null };
+const state = { meta:null, hours:[], req:0, timer:null, cache:new Map(), current:null };
 
 const map = new maplibregl.Map({ container:"map", style:BASEMAP, center:[-98, 38], zoom:2.5, hash:true });
 map.addControl(new maplibregl.NavigationControl({ showCompass:false }), "top-right");
@@ -148,6 +149,40 @@ function legend(cmap, levels, units, title) {
   el.legend.append(t, bar, ticks);
 }
 
+// Decoded fields kept in memory, least recently used evicted first (~4 MB each for a 0.25 degree grid).
+// Revisiting an hour/variable/level, or replaying the loop, then costs no network round trip.
+const CACHE_MAX = 12;
+
+async function fetchField(params) {
+  const key = params.toString();
+  const hit = state.cache.get(key);
+  if (hit) { state.cache.delete(key); state.cache.set(key, hit); return hit; }   // mark as most recent
+  const f = await getJSON("api/field?" + key);
+  const entry = { ...f, values: decode(f.data) };
+  delete entry.data;                             // the base64 string is no longer needed once decoded
+  state.cache.set(key, entry);
+  while (state.cache.size > CACHE_MAX) state.cache.delete(state.cache.keys().next().value);
+  return entry;
+}
+
+// Draw an already-loaded field. No network: used on first load and when only the opacity changes.
+function draw(f, v) {
+  const [nj, ni] = f.shape;                      // rows = latitude (south->north), cols = longitude
+  const b = f.bounds;
+  const grid = new apgl.PlateCarreeGrid(ni, nj, b.lon_min, b.lat_min, b.lon_max, b.lat_max);
+  // Pass a copy: the library may take ownership of the buffer, and the cached array must stay intact.
+  const field = new apgl.RawScalarField(grid, f.values.slice());
+
+  const [lo, hi] = niceRange(f.min, f.max);
+  const levels = PALETTE.map((_, i) => lo + (hi - lo) * i / PALETTE.length).concat([hi]);
+  const cmap = new apgl.ColorMap(levels, PALETTE);
+  const layer = new apgl.PlotLayer("credit-field", new apgl.ContourFill(field, { cmap, opacity: Number(el.opacity.value) / 100 }));
+
+  if (map.getLayer("credit-field")) map.removeLayer("credit-field");
+  map.addLayer(layer);
+  legend(PALETTE, levels, f.units, v.name);
+}
+
 async function render() {
   if (!state.meta || !state.hours.length) return;
   const myReq = ++state.req;
@@ -158,23 +193,11 @@ async function render() {
   if (v.levels && v.levels.length) q.set("level", el.level.value);
   setStatus("Loading…");
   let f;
-  try { f = await getJSON("api/field?" + q); } catch (e) { setStatus(String(e.message || e), true); return; }
+  try { f = await fetchField(q); } catch (e) { setStatus(String(e.message || e), true); return; }
   if (myReq !== state.req) return;               // a newer request superseded this one
   await mapReady;
-
-  const [nj, ni] = f.shape;                      // rows = latitude (south->north), cols = longitude
-  const b = f.bounds;
-  const grid = new apgl.PlateCarreeGrid(ni, nj, b.lon_min, b.lat_min, b.lon_max, b.lat_max);
-  const field = new apgl.RawScalarField(grid, decode(f.data));
-
-  const [lo, hi] = niceRange(f.min, f.max);
-  const levels = PALETTE.map((_, i) => lo + (hi - lo) * i / PALETTE.length).concat([hi]);
-  const cmap = new apgl.ColorMap(levels, PALETTE);
-  const layer = new apgl.PlotLayer("credit-field", new apgl.ContourFill(field, { cmap, opacity: Number(el.opacity.value) / 100 }));
-
-  if (map.getLayer("credit-field")) map.removeLayer("credit-field");
-  map.addLayer(layer);
-  legend(PALETTE, levels, f.units, v.name);
+  state.current = { f, v };
+  draw(f, v);
   setStatus(`${v.name}${v.levels && v.levels.length ? " @ level " + el.level.value : ""}, ${f.shape[1]}×${f.shape[0]}`);
 }
 
@@ -182,7 +205,7 @@ el.run.addEventListener("change", () => loadMeta().catch(e => setStatus(e.messag
 el.var.addEventListener("change", () => onVarChange());
 el.level.addEventListener("change", render);
 el.convert.addEventListener("change", render);
-el.opacity.addEventListener("change", render);
+el.opacity.addEventListener("change", () => { if (state.current) draw(state.current.f, state.current.v); });
 el.fhr.addEventListener("input", render);
 el.play.addEventListener("click", () => {
   if (state.timer) { clearInterval(state.timer); state.timer = null; el.play.textContent = "▶"; return; }

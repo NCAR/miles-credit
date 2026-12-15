@@ -34,12 +34,17 @@ _DATA_SUFFIXES = (".nc", ".zarr")
 _NON_FIELD = {"time", "forecast_hour", "latitude", "longitude", "level", "lat", "lon"}
 
 
+class UnknownVariableError(KeyError):
+    """The requested variable is not in the data (a ``KeyError`` subclass so callers may catch either)."""
+
+
 @dataclass
 class Field:
     """One 2-D field ready to ship to the browser.
 
     ``data`` is float32, shaped ``(n_lat, n_lon)``, ordered **south-to-north** (row 0 is the southernmost
-    latitude) with longitudes in ``[-180, 180)`` ascending.
+    latitude) with longitudes ascending from ``-180``. A global grid gets one extra wrapped column (a copy of the
+    first, at ``+180``) so the field closes at the dateline with no gap; regional grids are left as they are.
     """
 
     data: np.ndarray
@@ -282,7 +287,7 @@ class ForecastStore:
             # would hide the real reason.
             lat_name, lon_name = _lat_lon_names(ds)
             if var not in _field_vars(ds):
-                raise KeyError(f"unknown variable {var!r}")
+                raise UnknownVariableError(f"unknown variable {var!r}")
             da = ds[var]
             if "time" in da.dims:
                 da = da.isel(time=tidx)
@@ -322,4 +327,11 @@ def _normalize(data, lat, lon, units, long_name) -> Field:
         data = data[:, order]
     _require_uniform(lat, "latitude")
     _require_uniform(lon, "longitude")
+    # A global grid stops one cell short of closing (e.g. -180..179.75), which leaves a hairline gap at the
+    # dateline. Repeat the first column at +360 so the field closes there.
+    if lon.size > 2:
+        step = (lon[-1] - lon[0]) / (lon.size - 1)
+        if step > 0 and abs((lon[-1] + step) - (lon[0] + 360.0)) <= _UNIFORM_TOL_CELLS * step:
+            lon = np.append(lon, lon[0] + 360.0)
+            data = np.concatenate([data, data[:, :1]], axis=1)
     return Field(np.ascontiguousarray(data), lat, lon, units, long_name)

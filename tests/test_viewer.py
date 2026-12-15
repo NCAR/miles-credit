@@ -80,12 +80,38 @@ def test_single_run_dir_as_root(gen2_root):
 
 def test_field_orientation_and_lon_wrap(gen2_root):
     f = ForecastStore(gen2_root).get_field("20260101_0000Z", 12, "T", 20)
-    assert f.data.shape == (5, 4) and f.data.dtype == np.float32
+    assert f.data.shape == (5, 5) and f.data.dtype == np.float32  # 4 input columns + 1 wrapped (global grid)
     # input was north-to-south (row 0 = 90N); output must be south-to-north (row 0 = 90S)
     assert list(f.lat) == sorted(f.lat)
     assert f.data[0, 0] == 254.0 and f.data[-1, 0] == 250.0
-    assert list(f.lon) == [-180.0, -90.0, 0.0, 90.0]
-    assert f.bounds == {"lon_min": -180.0, "lon_max": 90.0, "lat_min": -90.0, "lat_max": 90.0}
+    # 0-360 input wraps to -180..90, plus the closing column at +180 (a copy of the first)
+    assert list(f.lon) == [-180.0, -90.0, 0.0, 90.0, 180.0]
+    assert f.bounds == {"lon_min": -180.0, "lon_max": 180.0, "lat_min": -90.0, "lat_max": 90.0}
+
+
+def test_global_grid_closes_at_dateline(tmp_path):
+    """The last column repeats the first, so there is no hairline gap where the map wraps at 180 degrees."""
+    lon = np.arange(0, 360, 45.0)
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.arange(3 * 8, dtype="f4").reshape(1, 3, 8))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": [-45.0, 0.0, 45.0], "longitude": lon},
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert f.data.shape == (3, 9) and f.lon[0] == -180.0 and f.lon[-1] == 180.0
+    assert np.array_equal(f.data[:, 0], f.data[:, -1])
+
+
+def test_regional_grid_is_not_wrapped(tmp_path):
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.ones((1, 3, 5), "f4"))},
+        coords={
+            "time": pd.date_range("2026-01-01T06", periods=1),
+            "latitude": [30.0, 35.0, 40.0],
+            "longitude": [-100.0, -95.0, -90.0, -85.0, -80.0],
+        },
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert f.data.shape == (3, 5) and f.bounds["lon_min"] == -100.0 and f.bounds["lon_max"] == -80.0
 
 
 def test_field_errors(gen2_root):
@@ -113,7 +139,7 @@ def test_rescan_picks_up_new_hour(realtime_root):
     run_dir = realtime_root / "2026-01-01T00Z"
     _dataset().isel(time=[0]).to_netcdf(run_dir / "pred_2026-01-01T00Z_024.nc")
     # a cache miss on the new hour triggers a rescan, so the lookup succeeds without a manual refresh()
-    assert s.get_field("2026-01-01T00Z", 24, "SP").data.shape == (5, 4)
+    assert s.get_field("2026-01-01T00Z", 24, "SP").data.shape == (5, 5)
     assert 24 in s.forecast_hours("2026-01-01T00Z")
 
 
@@ -129,6 +155,75 @@ def test_derived_wind_speed_and_units(gen2_root):
     assert sp.units == "hPa" and np.allclose(sp.data, 1000.0)
 
 
+def _wind_root(tmp_path, u3, v3, u2=None, v2=None, u3_val=3.0, v3_val=4.0):
+    """A run with 3-D wind components named u3/v3 (and optional 2-D ones), valued u3_val/v3_val."""
+    shape3 = (1, 2, len(LAT), len(LON))
+    d3 = ("time", "level", "latitude", "longitude")
+    d2 = ("time", "latitude", "longitude")
+    vars_ = {u3: (d3, np.full(shape3, u3_val, "f4"), {"units": "m s**-1"}), v3: (d3, np.full(shape3, v3_val, "f4"))}
+    if u2:
+        shape2 = (1, len(LAT), len(LON))
+        vars_[u2] = (d2, np.full(shape2, 6.0, "f4"), {"units": "m s**-1"})
+        vars_[v2] = (d2, np.full(shape2, 8.0, "f4"))
+    ds = xr.Dataset(
+        vars_,
+        coords={
+            "time": pd.date_range("2026-01-01T06", periods=1),
+            "level": [10, 20],
+            "latitude": LAT,
+            "longitude": LON,
+        },
+    )
+    return _write_single(tmp_path, ds)
+
+
+def test_wind_speed_from_era5_style_names(tmp_path):
+    """Configs that keep the long ERA5 names (u_component_of_wind, VAR_10U, ...) still get wind speed."""
+    root = _wind_root(tmp_path, "u_component_of_wind", "v_component_of_wind", "VAR_10U", "VAR_10V")
+    s = ForecastStore(root)
+    names = {v["name"]: v for v in derived.derived_variables(s.variables(RUN))}
+    assert names["wind_speed"]["levels"] == [10, 20]  # 3-D pair
+    assert names["wind_speed_10m"]["levels"] is None  # 2-D 10 m pair
+    assert np.allclose(derived.get_field(s, RUN, 6, "wind_speed", 10).data, 5.0)  # hypot(3, 4)
+    assert np.allclose(derived.get_field(s, RUN, 6, "wind_speed_10m").data, 10.0)  # hypot(6, 8)
+
+
+def test_wind_speed_short_names_win_when_both_exist(tmp_path):
+    root = _wind_root(tmp_path, "U", "V")
+    ds = xr.open_dataset(root / RUN / "full.nc").load()
+    ds = ds.assign(
+        u_component_of_wind=ds["U"] * 0 + 30.0,
+        v_component_of_wind=ds["V"] * 0 + 40.0,
+    )
+    ds.to_netcdf(root / RUN / "full2.nc")
+    (root / RUN / "full.nc").unlink()
+    s = ForecastStore(root)
+    assert np.allclose(derived.get_field(s, RUN, 6, "wind_speed", 10).data, 5.0)  # U/V (3, 4), not (30, 40)
+    assert len([v for v in derived.derived_variables(s.variables(RUN)) if v["name"] == "wind_speed"]) == 1
+
+
+def test_wind_speed_not_offered_without_components(gen2_root):
+    s = ForecastStore(gen2_root)
+    out = derived.derived_variables([v for v in s.variables(RUN) if v["name"] not in ("U", "V")])
+    assert [v["name"] for v in out] == []
+    with pytest.raises(KeyError, match="needs"):
+        derived.get_field(
+            ForecastStore(
+                _write_single(
+                    gen2_root / "x",
+                    xr.Dataset(
+                        {"SP": (("time", "latitude", "longitude"), np.ones((1, 5, 4), "f4"))},
+                        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": LAT, "longitude": LON},
+                    ),
+                )
+            ),
+            RUN,
+            6,
+            "wind_speed",
+            10,
+        )
+
+
 def test_zarr_roundtrip(tmp_path):
     pytest.importorskip("zarr")
     run = tmp_path / "20260101_0000Z"
@@ -136,7 +231,7 @@ def test_zarr_roundtrip(tmp_path):
     _dataset().to_zarr(run / "full.zarr", zarr_format=2)
     s = ForecastStore(tmp_path)
     assert s.forecast_hours("20260101_0000Z") == [6, 12, 18]
-    assert s.get_field("20260101_0000Z", 6, "SP").data.shape == (5, 4)
+    assert s.get_field("20260101_0000Z", 6, "SP").data.shape == (5, 5)
 
 
 RUN = "20260101_0000Z"
@@ -184,7 +279,7 @@ def test_float32_quarter_degree_grid_is_accepted(tmp_path):
         coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": lat, "longitude": lon},
     )
     f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
-    assert f.data.shape == (721, 1440)
+    assert f.data.shape == (721, 1441)  # 1440 columns + the wrapped closing column
 
 
 def test_curvilinear_grid_rejected_with_clear_error(tmp_path):
@@ -203,7 +298,7 @@ def test_noleap_calendar_forecast_hours(tmp_path):
     _dataset().assign_coords(time=t).to_netcdf(tmp_path / run / "full.nc")
     s = ForecastStore(tmp_path)
     assert s.forecast_hours(run) == [6, 12, 18]
-    assert s.get_field(run, 12, "SP").data.shape == (5, 4)
+    assert s.get_field(run, 12, "SP").data.shape == (5, 5)
 
 
 def test_refresh_reopens_only_changed_files(gen2_root, monkeypatch):
@@ -259,10 +354,32 @@ def test_api_field_roundtrip(client):
     assert r.status_code == 200
     j = r.json()
     arr = np.frombuffer(base64.b64decode(j["data"]), dtype="<f4").reshape(j["shape"])
-    assert j["shape"] == [5, 4] and j["units"] == "degC"
+    assert j["shape"] == [5, 5] and j["units"] == "degC"
+    assert j["bounds"]["lon_min"] == -180.0 and j["bounds"]["lon_max"] == 180.0
     assert np.isclose(arr[0, 0], 254 - 273.15, atol=1e-4)
     assert np.isclose(j["min"], arr.min()) and np.isclose(j["max"], arr.max())
     assert j["bounds"]["lat_min"] == -90.0
+
+
+def test_api_field_is_gzip_compressed(tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from credit.viewer.server import create_app
+
+    lat = np.linspace(90, -90, 91).astype("f4")
+    lon = np.arange(0, 360, 2.0).astype("f4")
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.ones((1, 91, 180), "f4"))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": lat, "longitude": lon},
+    )
+    c = TestClient(create_app(_write_single(tmp_path, ds)))
+    r = c.get("/api/field", params={"run": RUN, "fhr": 6, "var": "SP"}, headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+    j = r.json()  # httpx decompresses transparently; the payload must still decode to the full field
+    arr = np.frombuffer(base64.b64decode(j["data"]), dtype="<f4").reshape(j["shape"])
+    assert arr.shape == (91, 181) and np.all(arr == 1.0)
 
 
 def test_api_field_errors(client):

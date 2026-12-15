@@ -54,7 +54,9 @@ warning rather than hiding the rest of the run.
 
 ## Derived fields and units
 
-- `wind_speed` is offered when `U` and `V` exist with identical levels.
+- `wind_speed` is offered when `U`/`V` (or `u_component_of_wind`/`v_component_of_wind`) exist with
+  identical levels. If both naming schemes are present, `U`/`V` is used.
+- `wind_speed_10m` is offered when `VAR_10U` and `VAR_10V` exist.
 - "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential `Z` as dam.
 
 MSLP and pressure-level interpolation (`credit.interp`) are not computed by the viewer.
@@ -68,6 +70,15 @@ All read-only JSON; the static page is served at `/`.
 | `GET /api/runs` | `{"runs": [...]}`, newest first |
 | `GET /api/meta?run=R` | forecast hours and variables (`name`, `units`, `long_name`, `levels`) |
 | `GET /api/field?run=R&fhr=H&var=V[&level=L][&convert=true][&smooth=S]` | one 2-D field: base64 little-endian float32 `data`, `shape` `[n_lat, n_lon]` (south-to-north rows), `bounds`, `units`, `min`, `max` |
+
+Notes on `/api/field`:
+
+- A global grid is returned with one extra wrapped column (a copy of the first, at +180°), so `shape`
+  is `n_lon + 1` wide and the field closes at the dateline with no gap. Regional grids are unchanged.
+- Responses are gzip-compressed when the client allows it. A 0.25° field is about 5.5 MB uncompressed; how
+  much gzip saves depends on the data (smooth fields shrink a lot, noisy real fields much less).
+- The page keeps the 12 most recently used fields in memory, so revisiting an hour or variable, replaying the
+  loop, and changing opacity do not hit the server again.
 
 ## Browser requirements
 

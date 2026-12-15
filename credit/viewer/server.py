@@ -28,11 +28,14 @@ STATIC_DIR = Path(__file__).parent / "static"
 def create_app(path, static_dir: Optional[Path] = None):
     """Build the app for the forecast output under ``path`` (see :class:`credit.viewer.reader.ForecastStore`)."""
     from fastapi import FastAPI, HTTPException
+    from fastapi.middleware.gzip import GZipMiddleware
     from fastapi.staticfiles import StaticFiles
 
     store = ForecastStore(path)
     app = FastAPI(title="CREDIT forecast viewer")
     app.state.store = store
+    # A 0.25 degree field is ~5.5 MB as base64 float32 JSON; compress it for the (often tunneled) trip to the browser.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.get("/api/runs")
     def runs():
