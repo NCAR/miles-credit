@@ -50,9 +50,10 @@ config changes a commit is made:
 git -C <save_loc> log -p model.yml
 ```
 
-**git must be installed and on your `PATH`** (on Casper/Derecho: `module load git`). If git is missing or the
-repository cannot be initialized, CREDIT logs a warning, still copies `model.yml`, but config history is not
-recorded. If `save_loc` is already a git repository that CREDIT did not create (for example your own
+**git must be installed and on your `PATH`** (on Casper/Derecho: `module load git`). If git is missing, CREDIT
+logs a warning that says so. If git is installed but cannot use the repository (or a git command fails), the
+warning includes git's own error message instead. Either way CREDIT still copies `model.yml`, but config
+history is not recorded. If `save_loc` is already a git repository that CREDIT did not create (for example your own
 project root), CREDIT leaves it alone: it logs a warning, copies `model.yml`, and makes no commits there. We
 recommend setting `save_loc` to a directory outside the `miles-credit` repository (and outside any other git
 repository), for example under your scratch space, so training outputs never mix with source code.

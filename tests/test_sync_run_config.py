@@ -100,7 +100,9 @@ def test_sync_run_config_git_init_failure_still_copies_and_warns(tmp_path, monke
     with caplog.at_level(logging.WARNING):
         sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
     assert (save / "model.yml").read_text() == "a: 1\n"
-    assert "boom" in caplog.text and "git is required" in caplog.text
+    # git is installed here, so the warning must pass git's error through, not tell the user to install git.
+    assert "boom" in caplog.text
+    assert "Install git" not in caplog.text and "git is required" not in caplog.text
 
 
 def test_sync_run_config_expands_env_vars_in_save_loc(tmp_path, monkeypatch):
@@ -167,8 +169,34 @@ def test_sync_run_config_dubious_ownership_suggests_safe_directory(tmp_path, mon
         sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
     assert (save / "model.yml").read_text() == "a: 1\n"
     assert "safe.directory" in caplog.text
+    assert '"dubious ownership"' in caplog.text  # the exact phrase git prints, so users can search for it
     assert "outside the miles-credit repo" not in caplog.text
     assert subprocess.run(["git", "-C", str(save), "rev-parse", "HEAD"], capture_output=True).returncode != 0
+
+
+@needs_git
+def test_sync_run_config_unusable_repo_not_ownership_reports_git_error(tmp_path, monkeypatch, caplog):
+    """A non-ownership failure (e.g. a broken .git) must show git's error, not an 'install git' hint."""
+    from credit import run_config
+
+    real_git = run_config._git
+
+    def broken(save_loc, *args, **kwargs):
+        if args[:3] == ("config", "--local", "--get"):
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: not a git repository: (null)")
+        if args[:1] == ("rev-parse",):
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: bad gitdir")
+        return real_git(save_loc, *args, **kwargs)
+
+    monkeypatch.setattr(run_config, "_git", broken)
+    save = tmp_path / "run"
+    with caplog.at_level(logging.WARNING):
+        sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
+    assert (save / "model.yml").read_text() == "a: 1\n"
+    assert "not a git repository: (null)" in caplog.text
+    assert "Install git" not in caplog.text and "git is required" not in caplog.text
+    assert "safe.directory" not in caplog.text
+    assert "NOT being recorded" in caplog.text
 
 
 @needs_git

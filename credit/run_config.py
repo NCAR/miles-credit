@@ -96,12 +96,22 @@ def sync_run_config(config_path: str, save_loc: str) -> str:
     replaced = exists and not same_file and not filecmp.cmp(config_path, dest, shallow=False)
 
     def warn_no_history(reason: str) -> None:
-        logger.warning(
-            "%s. git is required to track config history in %s; model.yml was still copied but its history "
-            "is NOT being recorded. Install git (e.g. `module load git` on Casper/Derecho).",
-            reason,
-            save_loc,
-        )
+        if shutil.which("git") is None:
+            logger.warning(
+                "%s. git is required to track config history in %s; model.yml was still copied but its history "
+                "is NOT being recorded. Install git (e.g. `module load git` on Casper/Derecho).",
+                reason,
+                save_loc,
+            )
+        else:
+            # git is installed, so telling the user to install it would be misleading: the repo (or a git
+            # command) is the problem. Pass git's own error through instead.
+            logger.warning(
+                "git could not track config history in %s: %s. model.yml was still copied but its history "
+                "is NOT being recorded.",
+                save_loc,
+                reason,
+            )
 
     use_git = False
     if shutil.which("git") is None:
@@ -128,8 +138,9 @@ def sync_run_config(config_path: str, save_loc: str) -> str:
                 # git refuses to touch a repo owned by another user (e.g. a shared run dir). Moving save_loc would
                 # not help here, so point at the actual fix.
                 logger.warning(
-                    "%s is a git repository owned by another user, so git refuses to use it; config history is "
-                    "NOT being recorded there. model.yml was still copied. To enable tracking, run: "
+                    '%s is a git repository owned by another user (git: "dubious ownership"), so git refuses to '
+                    "use it; config history is NOT being recorded there. model.yml was still copied. To enable "
+                    "tracking, run: "
                     "git config --global --add safe.directory %s",
                     save_loc,
                     save_loc,
