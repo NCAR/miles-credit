@@ -1,6 +1,7 @@
 """Tests for the forecast viewer (reader, derived fields, HTTP API, CLI wiring). Synthetic data only."""
 
 import base64
+import logging
 
 import numpy as np
 import pandas as pd
@@ -138,6 +139,101 @@ def test_zarr_roundtrip(tmp_path):
     assert s.get_field("20260101_0000Z", 6, "SP").data.shape == (5, 4)
 
 
+RUN = "20260101_0000Z"
+
+
+def _write_single(tmp_path, ds):
+    (tmp_path / RUN).mkdir(parents=True)
+    ds.to_netcdf(tmp_path / RUN / "full.nc")
+    return tmp_path
+
+
+def _gaussian_like_root(tmp_path):
+    lat = np.array([88.0, 60.0, 20.0, -20.0, -60.0, -88.0])
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.ones((1, 6, 4), "f4"))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": lat, "longitude": LON},
+    )
+    return _write_single(tmp_path, ds)
+
+
+def _curvilinear_root(tmp_path):
+    ds = xr.Dataset(
+        {"T2": (("time", "y", "x"), np.ones((1, 3, 4), "f4"))},
+        coords={
+            "time": pd.date_range("2026-01-01T06", periods=1),
+            "latitude": (("y", "x"), np.zeros((3, 4))),
+            "longitude": (("y", "x"), np.zeros((3, 4))),
+        },
+    )
+    return _write_single(tmp_path, ds)
+
+
+def test_non_uniform_latitude_rejected(tmp_path):
+    store = ForecastStore(_gaussian_like_root(tmp_path))
+    with pytest.raises(ValueError, match="not evenly spaced"):
+        store.get_field(RUN, 6, "SP")
+
+
+def test_float32_quarter_degree_grid_is_accepted(tmp_path):
+    """Real 0.25-degree coordinates stored as float32 carry rounding noise; that must not trip the check."""
+    lat = np.linspace(90, -90, 721).astype("f4")
+    lon = np.arange(0, 360, 0.25).astype("f4")
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.ones((1, 721, 1440), "f4"))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": lat, "longitude": lon},
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert f.data.shape == (721, 1440)
+
+
+def test_curvilinear_grid_rejected_with_clear_error(tmp_path):
+    store = ForecastStore(_curvilinear_root(tmp_path))
+    with pytest.raises(ValueError, match="curvilinear"):
+        store.variables(RUN)
+    with pytest.raises(ValueError, match="curvilinear"):
+        store.get_field(RUN, 6, "T2")
+
+
+def test_noleap_calendar_forecast_hours(tmp_path):
+    pytest.importorskip("cftime")
+    t = xr.date_range("2026-01-02T06", periods=3, freq="6h", calendar="noleap", use_cftime=True)
+    run = "20260102_0000Z"
+    (tmp_path / run).mkdir()
+    _dataset().assign_coords(time=t).to_netcdf(tmp_path / run / "full.nc")
+    s = ForecastStore(tmp_path)
+    assert s.forecast_hours(run) == [6, 12, 18]
+    assert s.get_field(run, 12, "SP").data.shape == (5, 4)
+
+
+def test_refresh_reopens_only_changed_files(gen2_root, monkeypatch):
+    import credit.viewer.reader as reader
+
+    s = ForecastStore(gen2_root)
+    opened = []
+    real_open = reader._open
+    monkeypatch.setattr(reader, "_open", lambda p: (opened.append(p), real_open(p))[1])
+
+    s.refresh()
+    s.refresh()
+    assert opened == []  # nothing changed, so no file is re-opened
+
+    _dataset(n_time=4).to_netcdf(gen2_root / RUN / "full.nc")  # file grows by one step
+    s.refresh()
+    assert len(opened) == 1
+    assert s.forecast_hours(RUN) == [6, 12, 18, 24]
+
+
+def test_unreadable_file_is_skipped_with_a_single_warning(gen2_root, caplog):
+    (gen2_root / RUN / "bad.nc").write_bytes(b"this is not netcdf")
+    with caplog.at_level(logging.WARNING, logger="credit.viewer.reader"):
+        s = ForecastStore(gen2_root)
+        s.refresh()
+        s.refresh()
+    assert s.forecast_hours(RUN) == [6, 12, 18]  # the good file is still served
+    assert caplog.text.count("skipping") == 1  # warned once, not on every refresh
+
+
 # ---------------------------------------------------------------- HTTP API
 @pytest.fixture
 def client(gen2_root):
@@ -174,6 +270,22 @@ def test_api_field_errors(client):
     assert client.get("/api/field", params=base).status_code == 404  # level required
     assert client.get("/api/field", params={**base, "var": "NOPE"}).status_code == 404
     assert client.get("/api/field", params={**base, "run": "../../etc"}).status_code == 404
+
+
+def test_api_unsupported_grids_return_422(tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from credit.viewer.server import create_app
+
+    gaussian = TestClient(create_app(_gaussian_like_root(tmp_path / "g")))
+    r = gaussian.get("/api/field", params={"run": RUN, "fhr": 6, "var": "SP"})
+    assert r.status_code == 422 and "evenly spaced" in r.json()["detail"]
+
+    curvi = TestClient(create_app(_curvilinear_root(tmp_path / "c")))
+    r = curvi.get("/api/meta", params={"run": RUN})
+    assert r.status_code == 422 and "curvilinear" in r.json()["detail"]
 
 
 def test_api_serves_index(client):

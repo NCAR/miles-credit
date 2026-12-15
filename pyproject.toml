@@ -72,7 +72,8 @@ develop = ["miles-credit[spectral]",
     "sphinx-design",
     "jupyter",
     "ruff",
-    "pytest"]
+    "pytest",
+    "httpx"]  # httpx: FastAPI TestClient (tests/test_viewer.py)
 
 ptype = ["metpy",
          "miles-guess",

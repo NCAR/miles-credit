@@ -51,6 +51,8 @@ def create_app(path, static_dir: Optional[Path] = None):
             }
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e).strip("'\""))
+        except ValueError as e:  # unsupported grid (curvilinear)
+            raise HTTPException(status_code=422, detail=str(e))
 
     @app.get("/api/field")
     def field(

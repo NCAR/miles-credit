@@ -14,6 +14,7 @@ reused on its own.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 import xarray as xr
+
+logger = logging.getLogger(__name__)
 
 _GEN2_RUN = re.compile(r"^\d{8}_\d{4}Z$")
 _RT_RUN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}Z$")
@@ -75,10 +78,63 @@ def _open(path: Path) -> xr.Dataset:
 
 
 def _lat_lon_names(ds: xr.Dataset) -> tuple[str, str]:
+    """Names of the 1-D lat/lon coordinates. Raises ``ValueError`` for grids the viewer cannot draw."""
     for lat, lon in (("latitude", "longitude"), ("lat", "lon")):
         if lat in ds.coords and lon in ds.coords:
+            if ds[lat].ndim != 1 or ds[lon].ndim != 1:
+                raise ValueError(
+                    "curvilinear grids (2-D latitude/longitude) are not supported; the viewer needs a regular "
+                    "latitude/longitude grid"
+                )
             return lat, lon
-    raise ValueError("dataset has no 1-D latitude/longitude coordinates (curvilinear grids are not supported)")
+    raise ValueError(
+        "dataset has no latitude/longitude coordinates; the viewer needs a regular latitude/longitude grid"
+    )
+
+
+# A coordinate may deviate from perfectly even spacing by this fraction of a grid cell before we refuse to
+# draw it: autumnplot-gl places points assuming uniform spacing, so a bigger deviation would shift data on the map.
+_UNIFORM_TOL_CELLS = 0.1
+
+
+def _require_uniform(x: np.ndarray, name: str) -> None:
+    """Raise ``ValueError`` unless ``x`` is evenly spaced (e.g. rejects Gaussian latitudes)."""
+    if x.size < 3:
+        return
+    step = (x[-1] - x[0]) / (x.size - 1)
+    if step == 0 or np.max(np.abs(x - (x[0] + step * np.arange(x.size)))) > _UNIFORM_TOL_CELLS * abs(step):
+        raise ValueError(
+            f"{name} is not evenly spaced (for example a Gaussian grid), which the viewer cannot draw without "
+            "distortion; regrid the output to a regular latitude/longitude grid first"
+        )
+
+
+def _read_times(ds: xr.Dataset) -> list:
+    """The ``time`` values as a list: ``pd.Timestamp`` for standard calendars, ``cftime`` objects otherwise."""
+    vals = np.atleast_1d(ds["time"].values)
+    if np.issubdtype(vals.dtype, np.datetime64):
+        return list(pd.to_datetime(vals))
+    return list(vals)
+
+
+def _hours_since(times: list, init: Optional[pd.Timestamp]) -> list[int]:
+    """Whole forecast hours of each time relative to ``init`` (or to the first time when ``init`` is unknown)."""
+    if not times:
+        return []
+    t0 = times[0]
+    if isinstance(t0, pd.Timestamp):
+        base = init if init is not None else t0
+    else:  # cftime object from a non-standard calendar (noleap, 360_day, ...): build init in the same calendar
+        base = t0
+        if init is not None:
+            try:
+                base = t0.replace(
+                    year=init.year, month=init.month, day=init.day, hour=init.hour, minute=init.minute, second=0,
+                    microsecond=0,
+                )  # fmt: skip
+            except ValueError:  # init date does not exist in that calendar (e.g. Feb 29 in noleap)
+                pass
+    return [int(round((t - base).total_seconds() / 3600.0)) for t in times]
 
 
 def _field_vars(ds: xr.Dataset) -> list[str]:
@@ -99,8 +155,11 @@ class ForecastStore:
         self.root = Path(root).expanduser()
         if not self.root.is_dir():
             raise FileNotFoundError(f"forecast directory not found: {self.root}")
-        # run name -> {forecast hour -> [(path, time index)]}
+        # run name -> {forecast hour -> (path, time index)}
         self._index: dict[str, dict[int, tuple[Path, int]]] = {}
+        # file -> (signature, times or None if unreadable). Lets refresh() skip files that have not changed,
+        # so polling the API does not re-open every output file.
+        self._file_cache: dict[Path, tuple[tuple, Optional[list]]] = {}
         self.refresh()
 
     # ------------------------------------------------------------------ indexing
@@ -111,14 +170,47 @@ class ForecastStore:
         return {d.name: d for d in sorted(self.root.iterdir()) if d.is_dir() and parse_run_init(d.name) is not None}
 
     def refresh(self) -> None:
-        """Rebuild the file index from disk."""
+        """Rebuild the file index from disk. Only new or changed files are opened."""
         index: dict[str, dict[int, tuple[Path, int]]] = {}
+        seen: set[Path] = set()
         for run, d in self._run_dirs().items():
-            index[run] = self._index_run(run, d)
+            index[run] = self._index_run(run, d, seen)
         self._index = index
+        self._file_cache = {p: v for p, v in self._file_cache.items() if p in seen}
 
     @staticmethod
-    def _index_run(run: str, d: Path) -> dict[int, tuple[Path, int]]:
+    def _signature(p: Path) -> tuple:
+        """Cheap change detector for a data file (mtime and size; for zarr, its root and ``time`` metadata)."""
+
+        def stat(q: Path):
+            try:
+                s = q.stat()
+                return (s.st_mtime_ns, s.st_size)
+            except OSError:
+                return None
+
+        if p.suffix == ".zarr":
+            parts = (p, p / "zarr.json", p / ".zmetadata", p / "time", p / "time" / "zarr.json", p / "time" / ".zarray")
+            return tuple(stat(q) for q in parts)
+        return (stat(p),)
+
+    def _file_times(self, p: Path) -> list:
+        """The time values in ``p`` (cached until the file changes). Unreadable files give ``[]`` and warn once."""
+        sig = self._signature(p)
+        hit = self._file_cache.get(p)
+        if hit is not None and hit[0] == sig:
+            return hit[1] or []
+        try:
+            with _open(p) as ds:
+                times = _read_times(ds)
+        except Exception as e:  # unreadable or still being written; retried once the file changes
+            logger.warning("viewer: skipping %s (cannot read its time axis: %s)", p, e)
+            self._file_cache[p] = (sig, None)
+            return []
+        self._file_cache[p] = (sig, times)
+        return times
+
+    def _index_run(self, run: str, d: Path, seen: set[Path]) -> dict[int, tuple[Path, int]]:
         init = parse_run_init(run)
         steps: dict[int, tuple[Path, int]] = {}
         for p in sorted(d.iterdir()):
@@ -128,14 +220,9 @@ class ForecastStore:
             if m:  # realtime: forecast hour is in the file name, one step per file
                 steps[int(m.group(1))] = (p, 0)
                 continue
-            try:
-                with _open(p) as ds:
-                    times = pd.to_datetime(ds["time"].values).tolist()
-            except Exception:
-                continue  # unreadable / partially written file: skip, rescan will retry
-            base = init if init is not None else (times[0] if times else None)
-            for i, t in enumerate(times):
-                fhr = int(round((t - base).total_seconds() / 3600.0))
+            seen.add(p)
+            times = self._file_times(p)
+            for i, fhr in enumerate(_hours_since(times, init)):
                 steps[fhr] = (p, i)
         return dict(sorted(steps.items()))
 
@@ -163,6 +250,7 @@ class ForecastStore:
         path, _ = next(iter(steps.values()))
         out = []
         with _open(path) as ds:
+            _lat_lon_names(ds)  # raises ValueError up front for curvilinear / unsupported grids
             for name in _field_vars(ds):
                 da = ds[name]
                 levels = [_scalar(v) for v in ds["level"].values] if "level" in da.dims else None
@@ -177,7 +265,11 @@ class ForecastStore:
         return out
 
     def get_field(self, run: str, fhr: int, var: str, level=None) -> Field:
-        """Read one 2-D field. Raises ``KeyError`` for an unknown run/hour/variable/level."""
+        """Read one 2-D field.
+
+        Raises ``KeyError`` for an unknown run/hour/variable/level, and ``ValueError`` if the grid is not a
+        regular (evenly spaced) latitude/longitude grid.
+        """
         steps = self._steps(run)
         if fhr not in steps:
             self.refresh()
@@ -186,9 +278,11 @@ class ForecastStore:
             raise KeyError(f"forecast hour {fhr} not available for run {run!r}")
         path, tidx = steps[fhr]
         with _open(path) as ds:
+            # Check the grid first: on a curvilinear grid no variable looks plottable, and "unknown variable"
+            # would hide the real reason.
+            lat_name, lon_name = _lat_lon_names(ds)
             if var not in _field_vars(ds):
                 raise KeyError(f"unknown variable {var!r}")
-            lat_name, lon_name = _lat_lon_names(ds)
             da = ds[var]
             if "time" in da.dims:
                 da = da.isel(time=tidx)
@@ -226,4 +320,6 @@ def _normalize(data, lat, lon, units, long_name) -> Field:
     if not np.array_equal(order, np.arange(lon.size)):
         lon = lon[order]
         data = data[:, order]
+    _require_uniform(lat, "latitude")
+    _require_uniform(lon, "longitude")
     return Field(np.ascontiguousarray(data), lat, lon, units, long_name)

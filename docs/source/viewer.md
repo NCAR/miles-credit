@@ -38,14 +38,19 @@ trust, since the viewer has no authentication.
 
 Requirements on the data:
 
-- Regular latitude/longitude grid with 1-D `latitude`/`longitude` (or `lat`/`lon`) coordinates.
-  Curvilinear grids (for example HRRR) are not supported yet and return an error.
+- A regular, evenly spaced latitude/longitude grid with 1-D `latitude`/`longitude` (or `lat`/`lon`)
+  coordinates. autumnplot-gl places points assuming even spacing, so anything else would shift data on the
+  map. Curvilinear grids (for example HRRR) and unevenly spaced grids (for example Gaussian latitudes) are
+  rejected with a clear error (HTTP 422) instead; regrid such output to a regular grid first.
+- Standard and non-standard calendars (for example `noleap`) are both handled.
 - Latitude may run either direction and longitude may be 0-360; both are normalized.
 - Variables with a `level` dimension get a level selector. Gen2 output is on model levels,
   so the selector lists level indices, not pressures.
 
 New files are picked up while a run is still being written; reload the page or change run
-to refresh the list of forecast hours.
+to refresh the list of forecast hours. Each output file is indexed once and only re-read when it
+changes, so large runs stay responsive. A file that cannot be read is skipped with a single log
+warning rather than hiding the rest of the run.
 
 ## Derived fields and units
 
