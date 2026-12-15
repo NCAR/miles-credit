@@ -58,6 +58,14 @@ warning rather than hiding the rest of the run.
   identical levels. If both naming schemes are present, `U`/`V` is used.
 - `wind_speed_10m` is offered when `VAR_10U` and `VAR_10V` exist.
 - "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential `Z` as dam.
+- The legend title shows the variable's units, for example `temperature (°C)` or `wind_speed (m s⁻¹)`.
+- If a file has no `units` attribute (for example a rollout written with `output.metadata: null`), the viewer
+  falls back to a small table of well-known names (`DEFAULT_UNITS` in `credit/viewer/derived.py`, e.g.
+  `temperature` and `2m_temperature` in K, `surface_pressure` in Pa, `u_component_of_wind` in m s⁻¹). Units
+  filled in this way are flagged `units_inferred` in the API, and the legend shows a tooltip saying so. Names
+  not in the table, and accumulated fields such as precipitation and fluxes, are left unlabelled rather than
+  guessed. To get exact units for everything, set `inference.output.metadata: "era5.yaml"` (or your own CF
+  metadata file) in the rollout config.
 
 MSLP and pressure-level interpolation (`credit.interp`) are not computed by the viewer.
 
@@ -77,8 +85,12 @@ Notes on `/api/field`:
   is `n_lon + 1` wide and the field closes at the dateline with no gap. Regional grids are unchanged.
 - Responses are gzip-compressed when the client allows it. A 0.25° field is about 5.5 MB uncompressed; how
   much gzip saves depends on the data (smooth fields shrink a lot, noisy real fields much less).
-- The page keeps the 12 most recently used fields in memory, so revisiting an hour or variable, replaying the
-  loop, and changing opacity do not hit the server again.
+- `convertible` says whether `convert=true` would change this field (K, Pa and geopotential can be converted;
+  no units, or units such as m/s, cannot). The page uses it to skip re-fetching when "Convert units" is toggled
+  for a field it cannot change.
+- The page keeps the most recently used fields in memory, up to about 200 MB (roughly 50 fields at 0.25°), so
+  revisiting an hour or variable, replaying the loop, and changing opacity do not hit the server again. A loop
+  longer than the budget re-fetches its oldest hours on each pass.
 
 ## Browser requirements
 

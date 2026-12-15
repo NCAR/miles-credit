@@ -224,6 +224,96 @@ def test_wind_speed_not_offered_without_components(gen2_root):
         )
 
 
+def _no_units_root(tmp_path):
+    """Output like `output.metadata: null` produces: well-known names, but no `units` attributes at all."""
+    d3 = ("time", "level", "latitude", "longitude")
+    d2 = ("time", "latitude", "longitude")
+    s3, s2 = (1, 2, len(LAT), len(LON)), (1, len(LAT), len(LON))
+    ds = xr.Dataset(
+        {
+            "temperature": (d3, np.full(s3, 250.0, "f4")),
+            "specific_humidity": (d3, np.full(s3, 0.002, "f4")),
+            "u_component_of_wind": (d3, np.full(s3, 3.0, "f4")),
+            "v_component_of_wind": (d3, np.full(s3, 4.0, "f4")),
+            "surface_pressure": (d2, np.full(s2, 1e5, "f4")),
+            "mystery": (d2, np.ones(s2, "f4")),
+        },
+        coords={
+            "time": pd.date_range("2026-01-01T06", periods=1),
+            "level": [500, 850],
+            "latitude": LAT,
+            "longitude": LON,
+        },
+    )
+    return _write_single(tmp_path, ds)
+
+
+def test_fallback_units_fill_in_known_names_only(tmp_path):
+    s = ForecastStore(_no_units_root(tmp_path))
+    t = derived.get_field(s, RUN, 6, "temperature", 500)
+    assert t.units == "K" and t.units_inferred is True
+    assert derived.get_field(s, RUN, 6, "surface_pressure").units == "Pa"
+    unknown = derived.get_field(s, RUN, 6, "mystery")
+    assert unknown.units is None and unknown.units_inferred is False  # never guess for unlisted names
+    w = derived.get_field(s, RUN, 6, "wind_speed", 500)
+    assert w.units == "m s**-1" and w.units_inferred is True and np.allclose(w.data, 5.0)
+
+
+def test_file_units_are_never_overridden(tmp_path):
+    """The file's own units must win even when they CONTRADICT the fallback table.
+
+    (Matching units would not prove anything: the fallback gives T=K, so a file that also says K passes either way.)
+    """
+    d2 = ("time", "latitude", "longitude")
+    vals = np.full((1, len(LAT), len(LON)), 20.0, "f4")
+    ds = xr.Dataset(
+        {
+            "T": (d2, vals, {"units": "degC"}),  # table says K
+            "SP": (d2, vals, {"units": "hPa"}),  # table says Pa
+            "Q": (d2, vals, {"units": ""}),  # explicit but empty: still stated by the file, so not replaced
+            "U": (d2, vals),  # no attribute at all: the one case the fallback applies to
+        },
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": LAT, "longitude": LON},
+    )
+    s = ForecastStore(_write_single(tmp_path, ds))
+    got = {n: derived.get_field(s, RUN, 6, n) for n in ("T", "SP", "Q", "U")}
+    assert (got["T"].units, got["T"].units_inferred) == ("degC", False)
+    assert (got["SP"].units, got["SP"].units_inferred) == ("hPa", False)
+    assert (got["Q"].units, got["Q"].units_inferred) == ("", False)
+    assert (got["U"].units, got["U"].units_inferred) == ("m s**-1", True)
+    # the variable list used by /api/meta follows the same rule
+    listed = {v["name"]: (v["units"], v["units_inferred"]) for v in derived.fill_default_units(s.variables(RUN))}
+    assert listed == {"T": ("degC", False), "SP": ("hPa", False), "Q": ("", False), "U": ("m s**-1", True)}
+    # and the toggle must not convert a field already in degC / hPa as if it were K / Pa
+    assert derived.convert_units(got["T"], "T").units == "degC" and not derived.is_convertible("degC", "T")
+    assert np.allclose(derived.convert_units(got["T"], "T").data, 20.0)
+
+
+def test_fill_default_units_in_variable_list(tmp_path):
+    s = ForecastStore(_no_units_root(tmp_path))
+    by_name = {v["name"]: v for v in derived.fill_default_units(s.variables(RUN))}
+    assert by_name["temperature"]["units"] == "K" and by_name["temperature"]["units_inferred"] is True
+    assert by_name["mystery"]["units"] is None and by_name["mystery"]["units_inferred"] is False
+
+
+def test_convert_keeps_inferred_flag(tmp_path):
+    s = ForecastStore(_no_units_root(tmp_path))
+    c = derived.convert_units(derived.get_field(s, RUN, 6, "temperature", 500), "temperature")
+    assert c.units == "degC" and c.units_inferred is True and np.isclose(c.data[0, 0], 250 - 273.15)
+
+
+def test_is_convertible():
+    assert derived.is_convertible("K", "T") and derived.is_convertible("Pa", "SP")
+    assert derived.is_convertible("m**2 s**-2", "Z500") and not derived.is_convertible("m**2 s**-2", "T")
+    assert not derived.is_convertible("m s**-1", "U")
+    assert not derived.is_convertible(None, "temperature")  # no units attribute, as with metadata: null
+
+
+def test_convert_units_leaves_unconvertible_field_untouched(gen2_root):
+    f = ForecastStore(gen2_root).get_field("20260101_0000Z", 6, "U", 10)
+    assert derived.convert_units(f, "U") is f
+
+
 def test_zarr_roundtrip(tmp_path):
     pytest.importorskip("zarr")
     run = tmp_path / "20260101_0000Z"
@@ -356,9 +446,45 @@ def test_api_field_roundtrip(client):
     arr = np.frombuffer(base64.b64decode(j["data"]), dtype="<f4").reshape(j["shape"])
     assert j["shape"] == [5, 5] and j["units"] == "degC"
     assert j["bounds"]["lon_min"] == -180.0 and j["bounds"]["lon_max"] == 180.0
+    assert j["convertible"] is True  # K can be shown as degC
     assert np.isclose(arr[0, 0], 254 - 273.15, atol=1e-4)
     assert np.isclose(j["min"], arr.min()) and np.isclose(j["max"], arr.max())
     assert j["bounds"]["lat_min"] == -90.0
+
+
+def test_api_convertible_flag_does_not_depend_on_the_toggle(client):
+    """The page uses `convertible` to skip a re-fetch, so it must describe the field, not the request."""
+    base = {"run": "20260101_0000Z", "fhr": 6}
+    for convert in (False, True):
+        t = client.get("/api/field", params={**base, "var": "T", "level": 10, "convert": convert}).json()
+        u = client.get("/api/field", params={**base, "var": "U", "level": 10, "convert": convert}).json()
+        assert t["convertible"] is True
+        assert u["convertible"] is False and u["units"] == "m s**-1"  # m/s: nothing to convert either way
+    # and unconvertible data is identical whichever way the toggle is set
+    a = client.get("/api/field", params={**base, "var": "U", "level": 10, "convert": False}).json()["data"]
+    b = client.get("/api/field", params={**base, "var": "U", "level": 10, "convert": True}).json()["data"]
+    assert a == b
+
+
+def test_api_reports_inferred_units(tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from credit.viewer.server import create_app
+
+    c = TestClient(create_app(_no_units_root(tmp_path)))
+    meta = {v["name"]: v for v in c.get("/api/meta", params={"run": RUN}).json()["variables"]}
+    assert meta["temperature"]["units"] == "K" and meta["wind_speed"]["units"] == "m s**-1"
+    assert meta["mystery"]["units"] is None
+    q = {"run": RUN, "fhr": 6, "var": "temperature", "level": 500}
+    raw = c.get("/api/field", params=q).json()
+    assert raw["units"] == "K" and raw["units_inferred"] is True and raw["convertible"] is True
+    conv = c.get("/api/field", params={**q, "convert": True}).json()
+    assert conv["units"] == "degC" and conv["units_inferred"] is True
+    # a variable the table does not know stays unlabelled and unconvertible
+    mystery = c.get("/api/field", params={"run": RUN, "fhr": 6, "var": "mystery"}).json()
+    assert mystery["units"] is None and mystery["units_inferred"] is False and mystery["convertible"] is False
 
 
 def test_api_field_is_gzip_compressed(tmp_path):

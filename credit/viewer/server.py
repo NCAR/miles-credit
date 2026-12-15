@@ -46,7 +46,7 @@ def create_app(path, static_dir: Optional[Path] = None):
     def meta(run: str):
         try:
             store.refresh()
-            base = store.variables(run)
+            base = derived.fill_default_units(store.variables(run))
             return {
                 "run": run,
                 "forecast_hours": store.forecast_hours(run),
@@ -72,6 +72,9 @@ def create_app(path, static_dir: Optional[Path] = None):
             raise HTTPException(status_code=404, detail=str(e).strip("'\""))
         except ValueError as e:  # e.g. curvilinear grid
             raise HTTPException(status_code=422, detail=str(e))
+        # Tell the page whether the convert toggle can change this field at all, so it need not re-fetch when
+        # the toggle is flipped for a field with no convertible units (decided from the raw units, not `convert`).
+        convertible = derived.is_convertible(f.units, var)
         if convert:
             f = derived.convert_units(f, var)
         data = f.data
@@ -88,6 +91,8 @@ def create_app(path, static_dir: Optional[Path] = None):
             "shape": list(data.shape),
             "bounds": f.bounds,
             "units": f.units,
+            "units_inferred": f.units_inferred,
+            "convertible": convertible,
             "long_name": f.long_name,
             "min": float(finite.min()) if finite.size else None,
             "max": float(finite.max()) if finite.size else None,

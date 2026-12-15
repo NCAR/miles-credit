@@ -52,6 +52,7 @@ class Field:
     lon: np.ndarray
     units: Optional[str] = None
     long_name: Optional[str] = None
+    units_inferred: bool = False  # True when ``units`` came from a fallback table, not from the file
 
     @property
     def bounds(self) -> dict:

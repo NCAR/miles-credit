@@ -6,6 +6,7 @@ Only things computable from the raw output with a one-liner live here. Pressure-
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional
 
 import numpy as np
@@ -13,6 +14,56 @@ import numpy as np
 from .reader import Field, ForecastStore, UnknownVariableError
 
 G = 9.80665  # m s-2, standard gravity
+
+# Fallback units for files that carry no `units` attribute (for example `output.metadata: null`). CREDIT writes
+# physical units, so these are what the values are in. Only variables whose units are unambiguous are listed:
+# accumulated fields (precipitation, fluxes) are left out on purpose, so they stay unlabeled rather than wrong.
+DEFAULT_UNITS = {
+    # short names, as in credit/metadata/era5.yaml
+    "T": "K",
+    "t2m": "K",
+    "T500": "K",
+    "Q": "kg kg**-1",
+    "Q500": "kg kg**-1",
+    "U": "m s**-1",
+    "V": "m s**-1",
+    "U500": "m s**-1",
+    "V500": "m s**-1",
+    "SP": "Pa",
+    "mean_sea_level_pressure": "Pa",
+    "Z": "m**2 s**-2",
+    "Z500": "m**2 s**-2",
+    # long ERA5 / WeatherBench2 names
+    "temperature": "K",
+    "2m_temperature": "K",
+    "VAR_2T": "K",
+    "specific_humidity": "kg kg**-1",
+    "specific_total_water": "kg kg**-1",
+    "u_component_of_wind": "m s**-1",
+    "v_component_of_wind": "m s**-1",
+    "VAR_10U": "m s**-1",
+    "VAR_10V": "m s**-1",
+    "surface_pressure": "Pa",
+    "geopotential": "m**2 s**-2",
+}
+
+
+def default_units(name: str) -> Optional[str]:
+    """Fallback units for a variable name, or ``None`` if unknown (see :data:`DEFAULT_UNITS`)."""
+    return DEFAULT_UNITS.get(name)
+
+
+def fill_default_units(variables: list[dict]) -> list[dict]:
+    """Copies of the ``ForecastStore.variables`` entries with missing units filled from the fallback table."""
+    out = []
+    for v in variables:
+        v = dict(v)
+        v["units_inferred"] = False
+        if v.get("units") is None and default_units(v["name"]):  # only a *missing* attribute; "" is explicit
+            v["units"], v["units_inferred"] = default_units(v["name"]), True
+        out.append(v)
+    return out
+
 
 # derived name -> (long_name, candidate (u, v) component pairs). Output variable names depend on the config
 # (short names like U/V, or the long ERA5 names), so the pairs are tried in order and the first one present wins.
@@ -30,35 +81,66 @@ def derived_variables(base: list[dict]) -> list[dict]:
         for parts in pairs:
             if all(p in by_name for p in parts) and len({repr(by_name[p]["levels"]) for p in parts}) == 1:
                 first = by_name[parts[0]]
-                out.append({"name": name, "units": first["units"], "long_name": long_name, "levels": first["levels"]})
+                out.append(
+                    {
+                        "name": name,
+                        "units": first["units"],
+                        "units_inferred": first.get("units_inferred", False),
+                        "long_name": long_name,
+                        "levels": first["levels"],
+                    }
+                )
                 break  # first matching pair wins
     return out
 
 
+def _with_default_units(f: Field, name: str) -> Field:
+    """``f`` with fallback units filled in when the file has no ``units`` attribute and the name is known.
+
+    Units the file states, even an empty string, are never replaced.
+    """
+    if f.units is not None or not default_units(name):
+        return f
+    return replace(f, units=default_units(name), units_inferred=True)
+
+
 def get_field(store: ForecastStore, run: str, fhr: int, var: str, level=None) -> Field:
-    """Like ``ForecastStore.get_field`` but also resolves derived names."""
+    """Like ``ForecastStore.get_field`` but also resolves derived names and fills in fallback units."""
     if var not in DERIVED:
-        return store.get_field(run, fhr, var, level)
+        return _with_default_units(store.get_field(run, fhr, var, level), var)
     long_name, pairs = DERIVED[var]
     for u_name, v_name in pairs:
         try:
-            u = store.get_field(run, fhr, u_name, level)
+            u = _with_default_units(store.get_field(run, fhr, u_name, level), u_name)
         except UnknownVariableError:
             continue  # this naming scheme is not in the data; try the next
         v = store.get_field(run, fhr, v_name, level)
-        return Field(np.hypot(u.data, v.data), u.lat, u.lon, u.units, long_name)
+        return Field(np.hypot(u.data, v.data), u.lat, u.lon, u.units, long_name, u.units_inferred)
     wanted = " or ".join(f"{u}/{v}" for u, v in pairs)
     raise UnknownVariableError(f"derived variable {var!r} needs {wanted} in the data")
 
 
+def _conversion(units: Optional[str], var: str):
+    """``(new_units, func)`` converting ``units`` to a display unit, or ``None`` if there is nothing to convert."""
+    u = (units or "").strip()
+    if u == "K":
+        return "degC", lambda d: d - np.float32(273.15)
+    if u == "Pa":
+        return "hPa", lambda d: d / np.float32(100.0)
+    if u in ("m**2 s**-2", "m2 s-2", "m^2/s^2") and var.upper().startswith("Z"):
+        return "dam", lambda d: d / np.float32(G * 10.0)
+    return None
+
+
+def is_convertible(units: Optional[str], var: str) -> bool:
+    """Whether :func:`convert_units` would change a field with these units (False for e.g. no units or m/s)."""
+    return _conversion(units, var) is not None
+
+
 def convert_units(field: Field, var: str) -> Field:
     """Convert to common display units: K->degC, Pa->hPa, geopotential (m2 s-2)->dam. Others unchanged."""
-    units: Optional[str] = (field.units or "").strip()
-    data, new_units = field.data, field.units
-    if units == "K":
-        data, new_units = data - np.float32(273.15), "degC"
-    elif units == "Pa":
-        data, new_units = data / np.float32(100.0), "hPa"
-    elif units in ("m**2 s**-2", "m2 s-2", "m^2/s^2") and var.upper().startswith("Z"):
-        data, new_units = data / np.float32(G * 10.0), "dam"
-    return Field(data.astype(np.float32, copy=False), field.lat, field.lon, new_units, field.long_name)
+    plan = _conversion(field.units, var)
+    if plan is None:
+        return field
+    new_units, func = plan
+    return replace(field, data=func(field.data).astype(np.float32, copy=False), units=new_units)

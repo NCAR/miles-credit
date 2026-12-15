@@ -136,10 +136,20 @@ function niceRange(min, max) {
   return [min, max];
 }
 
-function legend(cmap, levels, units, title) {
+// "m s**-1" -> "m s⁻¹", "m**2 s**-2" -> "m² s⁻²", "degC" -> "°C" (display only; the API keeps the CF-style string).
+const SUPERSCRIPT = { "-":"⁻", "0":"⁰", "1":"¹", "2":"²", "3":"³", "4":"⁴", "5":"⁵", "6":"⁶", "7":"⁷", "8":"⁸", "9":"⁹" };
+function prettyUnits(u) {
+  if (!u) return u;
+  if (u === "degC") return "°C";
+  return u.replace(/\*\*(-?\d+)/g, (_, e) => Array.from(e, c => SUPERSCRIPT[c]).join(""));
+}
+
+function legend(cmap, levels, units, title, inferred) {
   el.legend.hidden = false;
   el.legend.replaceChildren();
-  const t = document.createElement("div"); t.className = "title"; t.textContent = title + (units ? ` (${units})` : "");
+  if (inferred) el.legend.title = "Units inferred from the variable name: the file has no units attribute.";
+  else el.legend.removeAttribute("title");
+  const t = document.createElement("div"); t.className = "title"; t.textContent = title + (units ? ` (${prettyUnits(units)})` : "");
   const bar = document.createElement("div"); bar.className = "bar";
   for (const c of cmap) { const s = document.createElement("span"); s.style.background = c; bar.appendChild(s); }
   const ticks = document.createElement("div"); ticks.className = "ticks";
@@ -149,19 +159,38 @@ function legend(cmap, levels, units, title) {
   el.legend.append(t, bar, ticks);
 }
 
-// Decoded fields kept in memory, least recently used evicted first (~4 MB each for a 0.25 degree grid).
-// Revisiting an hour/variable/level, or replaying the loop, then costs no network round trip.
-const CACHE_MAX = 12;
+// Decoded fields kept in memory, least recently used evicted first, up to a memory budget (a 0.25 degree
+// field is ~4 MB). Revisiting an hour/variable/level, or replaying the loop, then costs no network round trip.
+const CACHE_BYTES = 200 * 1024 * 1024;
+
+// Variables (per run) whose units "Convert units" cannot change, e.g. no units attribute or m/s. For these the
+// toggle must not affect the cache key, or flipping it would fetch an identical copy of every field.
+const noConvert = new Set();
+
+function cacheKey(params) {
+  const p = new URLSearchParams(params);
+  if (noConvert.has(p.get("run") + "|" + p.get("var"))) p.delete("convert");
+  return p.toString();
+}
+
+function cacheBytes() {
+  let n = 0;
+  for (const e of state.cache.values()) n += e.values.byteLength;
+  return n;
+}
 
 async function fetchField(params) {
-  const key = params.toString();
+  let key = cacheKey(params);
   const hit = state.cache.get(key);
   if (hit) { state.cache.delete(key); state.cache.set(key, hit); return hit; }   // mark as most recent
-  const f = await getJSON("api/field?" + key);
+  const f = await getJSON("api/field?" + params.toString());
   const entry = { ...f, values: decode(f.data) };
   delete entry.data;                             // the base64 string is no longer needed once decoded
+  if (entry.convertible === false) noConvert.add(params.get("run") + "|" + params.get("var"));
+  key = cacheKey(params);                        // recomputed: it may now ignore the convert setting
   state.cache.set(key, entry);
-  while (state.cache.size > CACHE_MAX) state.cache.delete(state.cache.keys().next().value);
+  // Evict the least recently used fields, always keeping the one just loaded.
+  while (state.cache.size > 1 && cacheBytes() > CACHE_BYTES) state.cache.delete(state.cache.keys().next().value);
   return entry;
 }
 
@@ -180,7 +209,7 @@ function draw(f, v) {
 
   if (map.getLayer("credit-field")) map.removeLayer("credit-field");
   map.addLayer(layer);
-  legend(PALETTE, levels, f.units, v.name);
+  legend(PALETTE, levels, f.units, v.name, f.units_inferred);
 }
 
 async function render() {
