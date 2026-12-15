@@ -4,7 +4,7 @@ Endpoints (all read-only, JSON):
 
 * ``GET /api/runs``  -> ``{"runs": [...]}`` newest first
 * ``GET /api/meta?run=R`` -> forecast hours and variables (with units / levels) for run ``R``
-* ``GET /api/field?run=R&fhr=H&var=V[&level=L][&convert=true][&smooth=S]`` -> one 2-D field as base64
+* ``GET /api/field?run=R&fhr=H&var=V[&level=L][&convert=true]`` -> one 2-D field as base64
   little-endian float32, south-to-north rows, with grid bounds so the page needs no guessing
 
 The static page in ``credit/viewer/static`` is mounted at ``/``. Request handlers are plain ``def`` so FastAPI
@@ -64,7 +64,6 @@ def create_app(path, static_dir: Optional[Path] = None):
         var: str,
         level: Optional[float] = None,
         convert: bool = False,
-        smooth: float = 0.0,
     ):
         try:
             f = derived.get_field(store, run, fhr, var, level)
@@ -78,10 +77,6 @@ def create_app(path, static_dir: Optional[Path] = None):
         if convert:
             f = derived.convert_units(f, var)
         data = f.data
-        if smooth > 0:
-            from scipy.ndimage import gaussian_filter
-
-            data = gaussian_filter(data, smooth).astype(np.float32)
         data = np.ascontiguousarray(data, dtype="<f4")
         finite = data[np.isfinite(data)]
         return {

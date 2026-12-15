@@ -64,13 +64,23 @@ const el = { run:$("run"), var:$("var"), level:$("level"), levelLabel:$("levelLa
              fhrLabel:$("fhrLabel"), play:$("play"), convert:$("convert"), opacity:$("opacity"),
              status:$("status"), legend:$("legend") };
 
-const state = { meta:null, hours:[], req:0, timer:null, cache:new Map(), current:null };
+const state = { meta:null, hours:[], req:0, metaReq:0, busy:false, timer:null, cache:new Map(), current:null };
+
+function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
+
+// MapLibre (and the basemap) come from a CDN; say so plainly if the browser cannot reach it.
+if (typeof maplibregl === "undefined" || typeof apgl === "undefined") {
+  setStatus("Could not load the map libraries (MapLibre comes from cdn.jsdelivr.net, so this browser needs internet access).", true);
+  throw new Error("map libraries not loaded");
+}
 
 const map = new maplibregl.Map({ container:"map", style:BASEMAP, center:[-98, 38], zoom:2.5, hash:true });
 map.addControl(new maplibregl.NavigationControl({ showCompass:false }), "top-right");
 const mapReady = new Promise(res => map.on("load", res));
 
-function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
+map.on("error", e => {   // e.g. the basemap style could not be fetched; the field can still be drawn without it
+  if (e && e.error && !state.current) setStatus("Basemap problem: " + (e.error.message || e.error), true);
+});
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -100,7 +110,9 @@ async function loadRuns() {
 }
 
 async function loadMeta() {
+  const myMeta = ++state.metaReq;
   const meta = await getJSON("api/meta?run=" + encodeURIComponent(el.run.value));
+  if (myMeta !== state.metaReq) return;          // the run was changed again while this was loading
   state.meta = meta;
   state.hours = meta.forecast_hours;
   const prev = el.var.value;
@@ -221,9 +233,14 @@ async function render() {
   const q = new URLSearchParams({ run:el.run.value, fhr:String(fhr), var:v.name, convert:String(el.convert.checked) });
   if (v.levels && v.levels.length) q.set("level", el.level.value);
   setStatus("Loading…");
+  state.busy = true;
   let f;
-  try { f = await fetchField(q); } catch (e) { setStatus(String(e.message || e), true); return; }
+  try { f = await fetchField(q); } catch (e) {
+    if (myReq === state.req) { state.busy = false; setStatus(String(e.message || e), true); }
+    return;
+  }
   if (myReq !== state.req) return;               // a newer request superseded this one
+  state.busy = false;
   await mapReady;
   state.current = { f, v };
   draw(f, v);
@@ -240,6 +257,7 @@ el.play.addEventListener("click", () => {
   if (state.timer) { clearInterval(state.timer); state.timer = null; el.play.textContent = "▶"; return; }
   el.play.textContent = "❚❚";
   state.timer = setInterval(() => {
+    if (state.busy) return;                      // wait for the current hour: do not queue requests over a slow link
     el.fhr.value = (Number(el.fhr.value) + 1) % state.hours.length;
     render();
   }, 800);

@@ -101,6 +101,74 @@ def test_global_grid_closes_at_dateline(tmp_path):
     assert np.array_equal(f.data[:, 0], f.data[:, -1])
 
 
+def test_longitude_values_follow_their_columns(tmp_path):
+    """Data that varies with longitude stays attached to the right longitude after the 0-360 -> -180..180 shift."""
+    lon = np.arange(0, 360, 90.0)  # 0, 90, 180, 270
+    data = np.broadcast_to(lon.astype("f4")[None, None, :], (1, 3, 4)).copy()  # value == its input longitude
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), data)},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": [-45.0, 0.0, 45.0], "longitude": lon},
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert list(f.lon) == [-180.0, -90.0, 0.0, 90.0, 180.0]
+    assert list(f.data[0]) == [180.0, 270.0, 0.0, 90.0, 180.0]
+
+
+def test_grid_already_repeating_360_is_not_double_wrapped(tmp_path):
+    lon = np.arange(0, 361, 90.0)  # 0..360 inclusive: first and last are the same meridian
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.ones((1, 3, 5), "f4"))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": [-45.0, 0.0, 45.0], "longitude": lon},
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert f.data.shape == (3, 5) and list(f.lon) == [-180.0, -90.0, 0.0, 90.0, 180.0]
+
+
+def test_stray_data_file_in_root_does_not_hide_runs(gen2_root):
+    """CREDIT writes ``<source>_grid_schema.nc`` into save_loc, which can be the directory the runs live in."""
+    _dataset(n_time=1).to_netcdf(gen2_root / "ERA5_grid_schema.nc")
+    s = ForecastStore(gen2_root)
+    assert s.runs() == ["20260101_0000Z"]
+    assert s.forecast_hours("20260101_0000Z") == [6, 12, 18]
+
+
+def test_variables_with_extra_dimensions_are_not_offered(tmp_path):
+    ds = _dataset(n_time=1)
+    ds["P"] = (("time", "pressure", "latitude", "longitude"), np.ones((1, 3, 5, 4), "f4"))
+    ds["E"] = (("time", "member", "latitude", "longitude"), np.ones((1, 1, 5, 4), "f4"))  # size-1: squeezable
+    ds = ds.assign_coords(pressure=[500, 700, 850], member=[0])
+    s = ForecastStore(_write_single(tmp_path, ds))
+    names = {v["name"] for v in s.variables(RUN)}
+    assert "P" not in names and {"T", "SP", "E"} <= names
+    assert s.get_field(RUN, 6, "E").data.shape == (5, 5)
+
+
+def test_partial_realtime_file_does_not_break_the_run(realtime_root):
+    run = realtime_root / "2026-01-01T00Z"
+    (run / "pred_2026-01-01T00Z_000.nc").write_bytes(b"half written")  # sorts first, indexed by name only
+    s = ForecastStore(realtime_root)
+    assert {v["name"] for v in s.variables("2026-01-01T00Z")} >= {"T", "SP"}  # read from a good file
+    with pytest.raises(KeyError, match="cannot read"):
+        s.get_field("2026-01-01T00Z", 0, "SP")
+
+
+def test_concurrent_reads_and_refreshes(gen2_root):
+    """The API runs handlers in threads; refresh and file reads must not trip over each other."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    s = ForecastStore(gen2_root)
+
+    def work(i):
+        if i % 3 == 0:
+            s.refresh()
+        s.variables(RUN)
+        return s.get_field(RUN, 6 * (1 + i % 3), "T", 10).data.shape
+
+    with ThreadPoolExecutor(8) as ex:
+        shapes = list(ex.map(work, range(60)))
+    assert set(shapes) == {(5, 5)}
+
+
 def test_regional_grid_is_not_wrapped(tmp_path):
     ds = xr.Dataset(
         {"SP": (("time", "latitude", "longitude"), np.ones((1, 3, 5), "f4"))},

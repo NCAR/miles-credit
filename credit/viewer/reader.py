@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -31,11 +32,16 @@ _RT_RUN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}Z$")
 _RT_FILE = re.compile(r"^pred_.*_(\d{3,})\.nc$")
 _DATA_SUFFIXES = (".nc", ".zarr")
 # Coordinate-like names that never hold a plottable field.
+_PLAIN_DIMS = {"time", "level", "latitude", "longitude", "lat", "lon"}
 _NON_FIELD = {"time", "forecast_hour", "latitude", "longitude", "level", "lat", "lon"}
 
 
 class UnknownVariableError(KeyError):
     """The requested variable is not in the data (a ``KeyError`` subclass so callers may catch either)."""
+
+
+class UnreadableFileError(KeyError):
+    """A data file exists but cannot be read (corrupt, or still being written)."""
 
 
 @dataclass
@@ -144,13 +150,20 @@ def _hours_since(times: list, init: Optional[pd.Timestamp]) -> list[int]:
 
 
 def _field_vars(ds: xr.Dataset) -> list[str]:
-    """Data variables that are plottable maps (have lat/lon dims)."""
+    """Data variables that are plottable maps: lat/lon dims, plus only ``time``, ``level`` or size-1 extras.
+
+    Variables with other non-trivial dimensions (a pressure axis, ensemble members) cannot be drawn as one map
+    yet, so they are not offered rather than listed and then failing.
+    """
     out = []
     for name, da in ds.data_vars.items():
         if name in _NON_FIELD:
             continue
-        if {"latitude", "longitude"} <= set(da.dims) or {"lat", "lon"} <= set(da.dims):
-            out.append(name)
+        if not ({"latitude", "longitude"} <= set(da.dims) or {"lat", "lon"} <= set(da.dims)):
+            continue
+        if any(d not in _PLAIN_DIMS and da.sizes[d] != 1 for d in da.dims):
+            continue
+        out.append(name)
     return out
 
 
@@ -166,23 +179,35 @@ class ForecastStore:
         # file -> (signature, times or None if unreadable). Lets refresh() skip files that have not changed,
         # so polling the API does not re-open every output file.
         self._file_cache: dict[Path, tuple[tuple, Optional[list]]] = {}
+        # The server runs handlers in a thread pool, and the netCDF/HDF5 libraries are not thread-safe: every
+        # index update and file read goes through this lock (re-entrant, since public methods call each other).
+        self._lock = threading.RLock()
         self.refresh()
 
     # ------------------------------------------------------------------ indexing
     def _run_dirs(self) -> dict[str, Path]:
-        """Map run name -> directory. The root itself counts as one run if it holds data files."""
-        if any(self.root.glob("pred_*.nc")) or any(p.suffix in _DATA_SUFFIXES for p in self.root.iterdir()):
+        """Map run name -> directory.
+
+        Run subdirectories win: stray data files next to them (for example ``<source>_grid_schema.nc``, which
+        CREDIT writes into ``save_loc``) must not hide the runs. With no run subdirectories, the root itself is
+        one run if it holds data files.
+        """
+        subruns = {d.name: d for d in sorted(self.root.iterdir()) if d.is_dir() and parse_run_init(d.name) is not None}
+        if subruns:
+            return subruns
+        if any(p.suffix in _DATA_SUFFIXES for p in self.root.iterdir()):
             return {self.root.name: self.root}
-        return {d.name: d for d in sorted(self.root.iterdir()) if d.is_dir() and parse_run_init(d.name) is not None}
+        return {}
 
     def refresh(self) -> None:
         """Rebuild the file index from disk. Only new or changed files are opened."""
-        index: dict[str, dict[int, tuple[Path, int]]] = {}
-        seen: set[Path] = set()
-        for run, d in self._run_dirs().items():
-            index[run] = self._index_run(run, d, seen)
-        self._index = index
-        self._file_cache = {p: v for p, v in self._file_cache.items() if p in seen}
+        with self._lock:
+            index: dict[str, dict[int, tuple[Path, int]]] = {}
+            seen: set[Path] = set()
+            for run, d in self._run_dirs().items():
+                index[run] = self._index_run(run, d, seen)
+            self._index = index
+            self._file_cache = {p: v for p, v in self._file_cache.items() if p in seen}
 
     @staticmethod
     def _signature(p: Path) -> tuple:
@@ -242,73 +267,92 @@ class ForecastStore:
         return list(self._steps(run))
 
     def _steps(self, run: str) -> dict[int, tuple[Path, int]]:
-        if run not in self._index:
-            self.refresh()
-        if run not in self._index:
-            raise KeyError(f"unknown run {run!r}")
-        return self._index[run]
+        with self._lock:
+            if run not in self._index:
+                self.refresh()
+            if run not in self._index:
+                raise KeyError(f"unknown run {run!r}")
+            return self._index[run]
 
     def variables(self, run: str) -> list[dict]:
-        """Plottable variables for ``run``: ``{name, units, long_name, levels}`` (``levels`` is ``None`` for 2-D)."""
-        steps = self._steps(run)
-        if not steps:
+        """Plottable variables for ``run``: ``{name, units, long_name, levels}`` (``levels`` is ``None`` for 2-D).
+
+        Read from the first file that opens; unreadable ones (corrupt, or a realtime file still being written)
+        are skipped with a warning.
+        """
+        with self._lock:
+            steps = self._steps(run)
+            for path in dict.fromkeys(p for p, _ in steps.values()):
+                try:
+                    ds = _open(path)
+                except Exception as e:
+                    logger.warning("viewer: cannot read %s for the variable list (%s)", path, e)
+                    continue
+                with ds:
+                    _lat_lon_names(ds)  # raises ValueError up front for curvilinear / unsupported grids
+                    out = []
+                    for name in _field_vars(ds):
+                        da = ds[name]
+                        levels = [_scalar(v) for v in ds["level"].values] if "level" in da.dims else None
+                        out.append(
+                            {
+                                "name": name,
+                                "units": da.attrs.get("units"),
+                                "long_name": da.attrs.get("long_name"),
+                                "levels": levels,
+                            }
+                        )
+                    return out
             return []
-        path, _ = next(iter(steps.values()))
-        out = []
-        with _open(path) as ds:
-            _lat_lon_names(ds)  # raises ValueError up front for curvilinear / unsupported grids
-            for name in _field_vars(ds):
-                da = ds[name]
-                levels = [_scalar(v) for v in ds["level"].values] if "level" in da.dims else None
-                out.append(
-                    {
-                        "name": name,
-                        "units": da.attrs.get("units"),
-                        "long_name": da.attrs.get("long_name"),
-                        "levels": levels,
-                    }
-                )
-        return out
 
     def get_field(self, run: str, fhr: int, var: str, level=None) -> Field:
         """Read one 2-D field.
 
-        Raises ``KeyError`` for an unknown run/hour/variable/level, and ``ValueError`` if the grid is not a
-        regular (evenly spaced) latitude/longitude grid.
+        Raises ``KeyError`` for an unknown run/hour/variable/level (``UnreadableFileError`` if the file cannot be
+        opened), and ``ValueError`` if the grid is not a regular (evenly spaced) latitude/longitude grid.
         """
-        steps = self._steps(run)
-        if fhr not in steps:
-            self.refresh()
+        with self._lock:
             steps = self._steps(run)
-        if fhr not in steps:
-            raise KeyError(f"forecast hour {fhr} not available for run {run!r}")
-        path, tidx = steps[fhr]
-        with _open(path) as ds:
-            # Check the grid first: on a curvilinear grid no variable looks plottable, and "unknown variable"
-            # would hide the real reason.
-            lat_name, lon_name = _lat_lon_names(ds)
-            if var not in _field_vars(ds):
-                raise UnknownVariableError(f"unknown variable {var!r}")
-            da = ds[var]
-            if "time" in da.dims:
-                da = da.isel(time=tidx)
-            if "level" in da.dims:
-                if level is None:
-                    raise KeyError(f"variable {var!r} is 3-D; a level is required")
-                avail = np.asarray(ds["level"].values)
-                hit = np.flatnonzero(np.isclose(avail.astype(float), float(level)))
-                if hit.size == 0:
-                    raise KeyError(f"level {level!r} not available for {var!r}")
-                da = da.isel(level=int(hit[0]))
-            # any leftover size-1 dims (e.g. ensemble) are squeezed; anything bigger is unsupported
-            da = da.squeeze(drop=True)
-            if da.ndim != 2:
-                raise KeyError(f"variable {var!r} has unsupported dims {da.dims}")
-            da = da.transpose(lat_name, lon_name)
-            data = np.asarray(da.values, dtype=np.float32)
-            lat = np.asarray(ds[lat_name].values, dtype=np.float64)
-            lon = np.asarray(ds[lon_name].values, dtype=np.float64)
-            return _normalize(data, lat, lon, da.attrs.get("units"), da.attrs.get("long_name"))
+            if fhr not in steps:
+                self.refresh()
+                steps = self._steps(run)
+            if fhr not in steps:
+                raise KeyError(f"forecast hour {fhr} not available for run {run!r}")
+            path, tidx = steps[fhr]
+            try:
+                ds = _open(path)
+            except Exception as e:
+                raise UnreadableFileError(f"cannot read {path.name}: {e}") from e
+            with ds:
+                return self._read(ds, var, level, tidx)
+
+    @staticmethod
+    def _read(ds: xr.Dataset, var: str, level, tidx: int) -> Field:
+        # Check the grid first: on a curvilinear grid no variable looks plottable, and "unknown variable"
+        # would hide the real reason.
+        lat_name, lon_name = _lat_lon_names(ds)
+        if var not in _field_vars(ds):
+            raise UnknownVariableError(f"unknown variable {var!r}")
+        da = ds[var]
+        if "time" in da.dims:
+            da = da.isel(time=tidx)
+        if "level" in da.dims:
+            if level is None:
+                raise KeyError(f"variable {var!r} is 3-D; a level is required")
+            avail = np.asarray(ds["level"].values)
+            hit = np.flatnonzero(np.isclose(avail.astype(float), float(level)))
+            if hit.size == 0:
+                raise KeyError(f"level {level!r} not available for {var!r}")
+            da = da.isel(level=int(hit[0]))
+        # any leftover size-1 dims (e.g. ensemble) are squeezed; anything bigger is unsupported
+        da = da.squeeze(drop=True)
+        if da.ndim != 2:
+            raise KeyError(f"variable {var!r} has unsupported dims {da.dims}")
+        da = da.transpose(lat_name, lon_name)
+        data = np.asarray(da.values, dtype=np.float32)
+        lat = np.asarray(ds[lat_name].values, dtype=np.float64)
+        lon = np.asarray(ds[lon_name].values, dtype=np.float64)
+        return _normalize(data, lat, lon, da.attrs.get("units"), da.attrs.get("long_name"))
 
 
 def _scalar(v):
@@ -321,6 +365,10 @@ def _normalize(data, lat, lon, units, long_name) -> Field:
     if lat[0] > lat[-1]:
         lat = lat[::-1]
         data = data[::-1]
+    if lon.size > 2:  # a global grid that already repeats its first column at +360: drop the duplicate
+        step = (lon[-1] - lon[0]) / (lon.size - 1)
+        if step > 0 and abs((lon[-1] - lon[0]) - 360.0) <= _UNIFORM_TOL_CELLS * step:
+            lon, data = lon[:-1], data[:, :-1]
     lon = ((lon + 180.0) % 360.0) - 180.0
     order = np.argsort(lon, kind="stable")
     if not np.array_equal(order, np.arange(lon.size)):
