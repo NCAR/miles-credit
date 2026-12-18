@@ -59,6 +59,7 @@ If you encounter problems or have suggestions, please open an issue on our GitHu
    Monitoring with TensorBoard <tensorboard.md>
    Running Inference <Inference.md>
    Forecast API Server <serve.md>
+   Forecast Viewer <viewer.md>
    AI Agent <agent.md>
    Evaluation and Metrics <Evaluation.md>
    Ensemble Training <Ensembles.md>
