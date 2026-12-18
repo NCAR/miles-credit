@@ -104,6 +104,9 @@ def with_inference_datetime_bounds(data_conf: dict, all_init_times: list, n_step
     edge case (fails loudly, not silently) that neither example config hits
     (both use ``history_len: 1``).
     """
+    if "date_ranges" in data_conf:
+        # date_ranges and start/end_datetime can't be combined; keep the configured ranges
+        return dict(data_conf)
     end_datetime = max(all_init_times) + n_steps * pd.Timedelta(timestep)
     return {"start_datetime": min(all_init_times), "end_datetime": end_datetime, **data_conf}
 
@@ -151,7 +154,8 @@ def load_model_for_inference(conf: dict, device: torch.device) -> torch.nn.Modul
 
     # distributed_model_wrapper reads conf["trainer"]["mode"], so patch it.
     conf.setdefault("trainer", {})["mode"] = mode
-    conf["trainer"].setdefault("activation_checkpoint", False)
+    # conf["trainer"].setdefault("activation_checkpoint", False)
+    conf["trainer"]["activation_checkpoint"] = False
 
     if mode == "none":
         return load_model(conf, load_weights=True).to(device)
