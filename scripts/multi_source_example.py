@@ -1,10 +1,10 @@
-import yaml
 import pathlib
 from credit.datasets.gen_2.multi_source import MultiSourceDataset
 from credit.samplers import DistributedMultiStepBatchSampler
 from torch.utils.data import DataLoader
 from credit.preblock import build_preblocks, apply_preblocks
 from credit.postblock import build_postblocks, apply_postblocks
+from credit.config import load_config
 import torch
 import numpy as np
 
@@ -12,8 +12,7 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent
 config_path = BASE_DIR.parent / "config" / "gen_2" / "examples" / "multi_source_data.yml"
 # config_path = BASE_DIR.parent / "config" / "multi_source_data_local.yml"
 
-with open(config_path, "r") as f:
-    config = yaml.safe_load(f)
+config = load_config(config_path)
 
 nfs = config["data"]["forecast_len"]
 ms_dataset = MultiSourceDataset(config["data"], return_target=True)

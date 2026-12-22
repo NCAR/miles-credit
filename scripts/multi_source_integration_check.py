@@ -3,7 +3,6 @@ import logging
 
 # import_timer_start = time.perf_counter()
 
-import yaml
 import pathlib
 import torch
 import numpy as np
@@ -13,6 +12,7 @@ from credit.samplers import DistributedMultiStepBatchSampler
 from torch.utils.data import DataLoader
 from credit.preblock import build_preblocks, apply_preblocks
 from credit.postblock import build_postblocks, apply_postblocks
+from credit.config import load_config
 
 # Configure logging: set level to logging.DEBUG to show GRIB profiling timers
 logging.basicConfig(level=logging.INFO)
@@ -32,8 +32,7 @@ config_path = BASE_DIR.parent / "config" / "hrrr_emulator" / "sf_hrrr_emulator_t
 
 print(f"Using config: {config_path}")
 
-with open(config_path, "r") as f:
-    config = yaml.safe_load(f)
+config = load_config(config_path)
 
 # Parse settings from config["trainer"]
 batch_size = config["trainer"]["train_batch_size"]

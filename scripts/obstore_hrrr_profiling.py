@@ -8,9 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
-import yaml
 
 import obstore as obs
+from credit.config import load_config
 from credit.datasets._utils import _start_s3_obstore
 from credit.datasets.hrrr import (
     VAR_REGISTRY,
@@ -23,12 +23,6 @@ from credit.datasets.hrrr import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def load_config(config_path: str) -> dict:
-    """Load configuration YAML file."""
-    with open(config_path, "r") as f:
-        return yaml.safe_load(f)
 
 
 def get_hrrr_source(config: dict) -> tuple[str, dict]:

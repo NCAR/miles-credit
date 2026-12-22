@@ -19,8 +19,8 @@ import time
 
 import torch
 import torch.distributed as dist
-import yaml
 
+from credit.config import load_config
 from credit.distributed import distributed_model_wrapper_gen2, setup
 from credit.models import load_model
 from credit.parallel.mesh import parse_parallelism_conf
@@ -61,8 +61,7 @@ def main():
     local_rank = int(os.environ.get("LOCAL_RANK", rank))
     world_size = int(os.environ.get("WORLD_SIZE", 1))
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
 
     # Apply parallelism overrides
     if "parallelism" not in conf.get("trainer", {}):
