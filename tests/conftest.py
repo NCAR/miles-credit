@@ -1,4 +1,18 @@
+import sys
+
 import pytest
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Close huggingface_hub's HTTP client while pytest's output streams are still open.
+
+    huggingface_hub closes it in an atexit hook, which runs after pytest has closed its
+    streams; the HTTP library's debug logging then prints "--- Logging error ---" blocks
+    at exit. Closing it here leaves the atexit hook nothing to do.
+    """
+    hf = sys.modules.get("huggingface_hub")  # only if a test imported it
+    if hf is not None and hasattr(hf, "close_session"):
+        hf.close_session()
 
 
 @pytest.fixture(autouse=True)

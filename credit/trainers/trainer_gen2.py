@@ -314,6 +314,10 @@ class TrainerERA5Gen2(BaseTrainer):
             )
 
         grad_accum_every = self.conf.get("trainer", {}).get("grad_accum_every", 1)
+        sn_guard = getattr(self, "sn_guard", None)
+        opt_step = epoch * -(-batches_per_epoch // grad_accum_every)  # optimizer steps before this epoch
+        if sn_guard is not None:
+            sn_guard.step = opt_step
 
         # Reseed the shared shuffle permutation each epoch. Without this the
         # sampler (now seeded identically on all ranks — required for disjoint
@@ -432,8 +436,6 @@ class TrainerERA5Gen2(BaseTrainer):
                     )
 
                 full_data_dict = apply_postblocks(self.step_postblocks, full_data_dict)
-                if t < self.forecast_len:
-                    self._gather_for_next_step(full_data_dict)
 
                 if t in self.backprop_on_timestep:
                     if isinstance(criterion, BaseLoss):
@@ -459,6 +461,11 @@ class TrainerERA5Gen2(BaseTrainer):
                             target = torch.repeat_interleave(target, self.ensemble_size, 0)
                         accum_log(logs, {"std": (full_data_dict["y_pred"] - target).detach().std().item()})
                     scaler.scale(loss / grad_accum_every).backward(retain_graph=self.retain_graph)
+                # Carry this step's prediction into the next one only after its loss: the carry detaches
+                # y_processed in place, and BaseLoss scores y_processed, so detaching first would leave the
+                # loss of every step but the last without a gradient.
+                if t < self.forecast_len:
+                    self._gather_for_next_step(full_data_dict)
                 # No barrier here: NCCL collectives (grad sync, halo exchange)
                 # already order ranks; a per-timestep barrier only adds latency.
 
@@ -482,6 +489,9 @@ class TrainerERA5Gen2(BaseTrainer):
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad()
+                opt_step += 1
+                if sn_guard is not None:
+                    sn_guard.poll(opt_step)  # one small device-to-host copy; logs any spectral-norm recovery
 
                 if self.ema is not None:
                     self.ema.update(self.model)
@@ -532,6 +542,8 @@ class TrainerERA5Gen2(BaseTrainer):
         torch.cuda.empty_cache()
         gc.collect()
 
+        if sn_guard is not None:
+            results_dict.update(sn_guard.epoch_results())  # summed over ranks (every rank calls it)
         return results_dict
 
     # ------------------------------------------------------------------

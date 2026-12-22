@@ -1,6 +1,7 @@
 """Tests for ``credit.run_config.sync_run_config`` (save_loc/model.yml tracking via git)."""
 
 import logging
+import os
 import shutil
 import subprocess
 
@@ -99,7 +100,9 @@ def test_sync_run_config_git_init_failure_still_copies_and_warns(tmp_path, monke
     with caplog.at_level(logging.WARNING):
         sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
     assert (save / "model.yml").read_text() == "a: 1\n"
-    assert "boom" in caplog.text and "git is required" in caplog.text
+    # git is installed here, so the warning must pass git's error through, not tell the user to install git.
+    assert "boom" in caplog.text
+    assert "Install git" not in caplog.text and "git is required" not in caplog.text
 
 
 def test_sync_run_config_expands_env_vars_in_save_loc(tmp_path, monkeypatch):
@@ -166,8 +169,62 @@ def test_sync_run_config_dubious_ownership_suggests_safe_directory(tmp_path, mon
         sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
     assert (save / "model.yml").read_text() == "a: 1\n"
     assert "safe.directory" in caplog.text
+    assert '"dubious ownership"' in caplog.text  # the exact phrase git prints, so users can search for it
     assert "outside the miles-credit repo" not in caplog.text
     assert subprocess.run(["git", "-C", str(save), "rev-parse", "HEAD"], capture_output=True).returncode != 0
+
+
+@needs_git
+def test_sync_run_config_unusable_repo_not_ownership_reports_git_error(tmp_path, monkeypatch, caplog):
+    """A non-ownership failure (e.g. a broken .git) must show git's error, not an 'install git' hint."""
+    from credit import run_config
+
+    real_git = run_config._git
+
+    def broken(save_loc, *args, **kwargs):
+        if args[:3] == ("config", "--local", "--get"):
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: not a git repository: (null)")
+        if args[:1] == ("rev-parse",):
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: bad gitdir")
+        return real_git(save_loc, *args, **kwargs)
+
+    monkeypatch.setattr(run_config, "_git", broken)
+    save = tmp_path / "run"
+    with caplog.at_level(logging.WARNING):
+        sync_run_config(_cfg(tmp_path, "a: 1\n"), str(save))
+    assert (save / "model.yml").read_text() == "a: 1\n"
+    assert "not a git repository: (null)" in caplog.text
+    assert "Install git" not in caplog.text and "git is required" not in caplog.text
+    assert "safe.directory" not in caplog.text
+    assert "NOT being recorded" in caplog.text
+
+
+@needs_git
+def test_sync_run_config_dubious_ownership_real_git(tmp_path, monkeypatch, caplog):
+    cfg = _cfg(tmp_path, "a: 1\n")
+    save = tmp_path / "run"
+    sync_run_config(cfg, str(save))  # creates a CREDIT-managed repo
+    assert _log(save, "rev-list", "--count", "HEAD").strip() == "1"
+
+    # Make git treat the repo as owned by someone else (a shared run directory).
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    probe = subprocess.run(
+        ["git", "-C", str(save), "rev-parse", "--git-dir"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if "dubious ownership" not in probe.stderr:
+        pytest.skip("this git build ignores GIT_TEST_ASSUME_DIFFERENT_OWNER; cannot simulate a foreign-owned repo")
+    with caplog.at_level(logging.WARNING):
+        sync_run_config(_cfg(tmp_path, "a: 2\n", name="cfg2.yml"), str(save))
+
+    assert (save / "model.yml").read_text() == "a: 2\n"
+    assert "safe.directory" in caplog.text
+    assert f"git config --global --add safe.directory {save}" in caplog.text
+    assert "not created by CREDIT" not in caplog.text
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    assert _log(save, "rev-list", "--count", "HEAD").strip() == "1"  # no commit was attempted
 
 
 # ---------------------------------------------------------------------------
@@ -224,11 +281,20 @@ def _run_gen1_main_cli(monkeypatch, cfg, launch, world_rank=0):
     monkeypatch.setattr(train_gen1, "launch_script", fake_launch)
     monkeypatch.setattr(train_gen1, "launch_script_mpi", fake_launch)
     monkeypatch.setattr(sys, "argv", ["credit_train_gen1", "-c", cfg, "-l", str(launch)])
-    if launch:
-        with pytest.raises(SystemExit):
+    # main_cli adds a StreamHandler (bound to pytest's captured stderr) to the root logger and sets it to DEBUG.
+    # Restore both afterwards; otherwise the stale handler writes to a closed stream when later code (e.g. the
+    # huggingface_hub/httpx exit hooks) logs, spamming "--- Logging error ---" at interpreter shutdown.
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        if launch:
+            with pytest.raises(SystemExit):
+                train_gen1.main_cli()
+        else:
             train_gen1.main_cli()
-    else:
-        train_gen1.main_cli()
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
     return calls
 
 

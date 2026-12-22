@@ -30,7 +30,7 @@ class FillValues(BasePreblock):
     Each rule is a dict with:
 
     - ``search``: the string ``"nan"`` (matches NaN) or a float (used with ``op``).
-    - ``op``: comparison operator — ``"=="``, ``"!="``\, ``"<"``, ``"<="``, ``">"``, ``">="``
+    - ``op``: comparison operator — ``"=="``, ``"!="``, ``"<"``, ``"<="``, ``">"``, ``">="``
       (default ``"=="``;  ignored when ``search`` is ``"nan"``).
     - ``fill``: the replacement value.
 

@@ -56,6 +56,14 @@ def apply_fsdp2(model: nn.Module, dp_mesh, conf: dict) -> nn.Module:
     if ac_conf:
         _apply_activation_checkpointing(model, _activation_checkpoint_class_names(ac_conf))
 
+    # Regional compile (trainer.compile as a dict): after AC, so a checkpointed block's inner module is compiled
+    # and the wrapper stays eager, and before fully_shard, so FSDP2's hooks stay outside the compiled regions.
+    from credit.parallel.regional_compile import apply_regional_compile, parse_compile_conf
+
+    compile_opts = parse_compile_conf(conf.get("trainer", {}).get("compile", False))
+    if isinstance(compile_opts, dict):
+        apply_regional_compile(model, compile_opts)
+
     # Inner shards keep their outputs in the compute dtype: output_dtype applies
     # only to the model's final output. Casting every block's output (e.g. back
     # to fp32) would feed fp32 activations into the next unsharded bf16 layer,

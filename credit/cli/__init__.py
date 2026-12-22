@@ -42,7 +42,14 @@ from ._common import (
 )
 from ._convert import _convert, _init, _write_reload_config
 from ._parser import _build_parser, main
-from ._plot import _build_channel_map, _build_denorm_stats, _metrics, _plot
+from ._plot import (
+    _build_denorm_chain,
+    _denorm_block_confs,
+    _denormalize,
+    _metrics,
+    _plot,
+    _resolve_field,
+)
 from ._submit import (
     _build_pbs_script,
     _build_preprocess_pbs_script,
@@ -86,8 +93,9 @@ __all__ = [
     "_agent_list_files",
     "_agent_read_file",
     "_ask",
-    "_build_channel_map",
-    "_build_denorm_stats",
+    "_build_denorm_chain",
+    "_denorm_block_confs",
+    "_denormalize",
     "_build_parser",
     "_build_pbs_script",
     "_build_preprocess_pbs_script",
@@ -113,6 +121,7 @@ __all__ = [
     "_load_slurm_config",
     "_metrics",
     "_plot",
+    "_resolve_field",
     "_print_ensemble_rollout_plan",
     "_print_job_plan",
     "_prompt",

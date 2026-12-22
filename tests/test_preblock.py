@@ -760,6 +760,26 @@ class TestBuildPreblocks:
         assert isinstance(preblocks["to_device"], ToDevice)
         assert preblocks["to_device"].device == torch.device("cpu")
 
+    def test_to_device_auto_falls_back_to_cpu_without_gpu(self, monkeypatch):
+        """device: auto lets one config run preprocess on CPU-only nodes."""
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+        assert ToDevice("auto").device == torch.device("cpu")
+        assert ToDevice().device == torch.device("cpu")
+
+    def test_to_device_auto_prefers_cuda(self, monkeypatch):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        assert ToDevice("AUTO").device == torch.device("cuda")
+
+    def test_to_device_explicit_cuda_without_gpu_explains_itself(self, monkeypatch):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        with pytest.raises(ValueError, match="device: auto"):
+            ToDevice("cuda")
+
+    def test_to_device_rejects_garbage(self):
+        with pytest.raises(ValueError, match="invalid device"):
+            ToDevice("gpu-please")
+
     def test_valid_two_section_ic_only_builds(self):
         """ic_only section builds an nn.ModuleDict with the named block."""
 
@@ -1305,4 +1325,26 @@ def test_fit_physical_target_stats_with_accelerator_batch():
     assert set(stats["target"]["era5"]) == {q}
     expected = x.cpu().transpose(0, 1).reshape(3, -1).double().var(dim=1, unbiased=False)
     got = stats["target"]["era5"][q].var_x_.cpu().double()
+    assert torch.allclose(got, expected, rtol=1e-4)
+
+
+def test_fit_scaler_batch_with_accelerator_batch(tmp_path):
+    """Ensures BridgeScalerTransform.fit_scaler_batch works when using the "best" accelerator available.
+    Regression test for followup to issue #548 solved during PR #584. On macOS this failed before the fix.
+    """
+    # device to use (resolves to MPS on Apple Silicon, CUDA on GPU boxes, else CPU)
+    best_device = (
+        torch.accelerator.current_accelerator(check_available=True) if hasattr(torch, "accelerator") else None
+    ) or torch.device("cpu")
+
+    t = "era5/prognostic/3d/T"
+    x = torch.rand(2, 3, 1, 4, 5, device=best_device) * 300
+    batch = {"input": {"era5": {t: x}}}
+
+    block = BridgeScalerTransform(scaler_path=str(tmp_path / "scaler.json"), variables=[t])
+    scaler = block.fit_scaler_batch(batch)
+
+    assert set(scaler["input"]["era5"]) == {t}
+    expected = x.cpu().transpose(0, 1).reshape(3, -1).double().var(dim=1, unbiased=False)
+    got = scaler["input"]["era5"][t].var_x_.cpu().double()
     assert torch.allclose(got, expected, rtol=1e-4)

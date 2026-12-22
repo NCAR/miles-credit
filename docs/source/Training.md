@@ -50,17 +50,21 @@ config changes a commit is made:
 git -C <save_loc> log -p model.yml
 ```
 
-**git must be installed and on your `PATH`** (on Casper/Derecho: `module load git`). If git is missing or the
-repository cannot be initialized, CREDIT logs a warning, still copies `model.yml`, but config history is not
-recorded. If `save_loc` is already a git repository that CREDIT did not create (for example your own
+**git must be installed and on your `PATH`** (on Casper/Derecho: `module load git`). If git is missing, CREDIT
+logs a warning that says so. If git is installed but cannot use the repository (or a git command fails), the
+warning includes git's own error message instead. Either way CREDIT still copies `model.yml`, but config
+history is not recorded. If `save_loc` is already a git repository that CREDIT did not create (for example your own
 project root), CREDIT leaves it alone: it logs a warning, copies `model.yml`, and makes no commits there. We
 recommend setting `save_loc` to a directory outside the `miles-credit` repository (and outside any other git
 repository), for example under your scratch space, so training outputs never mix with source code.
 
-If `save_loc` is owned by another user (a shared run directory), git's "dubious ownership" check can refuse to
-work in it. CREDIT then logs a warning on every run that names the fix (`model.yml` is still copied, but its
-history is not recorded). To enable history tracking there, run
-`git config --global --add safe.directory <save_loc>`.
+If `save_loc` is owned by another user (a shared run directory), git's "dubious ownership" check refuses to
+work in it. CREDIT detects this case and logs a warning that names the exact fix (`model.yml` is still copied,
+but no history is recorded until you apply it):
+
+```bash
+git config --global --add safe.directory <save_loc>
+```
 
 ## How many jobs do I need?
 
@@ -158,6 +162,51 @@ tensorboard --logdir /glade/derecho/scratch/$USER/my_run/tensorboard
 ```
 
 See [Monitoring with TensorBoard](tensorboard.md) for port-forwarding instructions for Casper and Derecho.
+
+`scheduler_type: warmup-stable-decay` is the warmup-stable-decay (WSD) alternative to the cosine schedule:
+linear warmup, a constant learning rate, then a short decay to `min_lr` (`1-sqrt` by default, or `linear`).
+Like `linear-warmup-cosine`, it is stepped once per batch, so with `grad_accum_every: A` give the steps in
+micro-batches (optimizer steps × A):
+
+```yaml
+    scheduler:
+        scheduler_type: warmup-stable-decay
+        warmup_steps: 4000      # 1,000 optimizer steps × A, with A = 4
+        decay_start: 136000    # constant until 34,000 optimizer steps
+        total_steps: 160000    # 1-sqrt decay to min_lr over the last 6,000
+        min_lr: 1.0e-5
+        decay: 1-sqrt          # or linear
+```
+
+On resume the schedule arguments come from the config, not the checkpoint, so a run saved during the
+constant phase can be extended by raising `decay_start` and `total_steps`, or given a different `decay`.
+
+### Spectral-norm guard (`sn_guard`)
+
+With `model.use_spectral_norm: true`, every Conv/Linear runs a power iteration on its `weight_u` / `weight_v`
+buffers in each training forward. In long FSDP2 + activation-checkpointing runs those vectors were seen to collapse
+to zero on some ranks ([#576](https://github.com/NCAR/miles-credit/issues/576)), after which every forward on those
+ranks is NaN. The trainer installs a guard on every spectral-norm module, on by default:
+
+```yaml
+trainer:
+    sn_guard:
+        enabled: true      # sn_guard: false turns it off
+        min_norm: 0.5      # |u| or |v| below this (or non-finite) after the iteration counts as a collapse
+        reinit_iters: 20   # power iterations after re-initializing a degenerate u / v (e.g. from a checkpoint)
+        warn_first: 3      # log the first N recoveries of each module...
+        warn_every: 100    # ...then every N-th
+```
+
+- A collapse in the power iteration puts the previous `u` / `v` back. A forward whose own weight reads as zero
+  still gives a NaN loss for that step, but the module is healthy on the next one.
+- On the first forward, and after every checkpoint load, a degenerate `u` / `v` is re-initialized (the same seeded
+  draw on every rank) and converged on the current weights, so a checkpoint saved after a collapse resumes cleanly.
+- Recoveries and re-initializations are logged as warnings (step, module, rank, host) and written to
+  `training_log.csv` as `train_sn_recoveries` / `train_sn_reinits`, summed over ranks.
+- Parameter and buffer names and the checkpoint format are unchanged, and when nothing collapses the outputs are
+  bit-identical to `torch.nn.utils.spectral_norm`. The guard works with `trainer.compile` (no graph breaks).
+- Unknown keys and out-of-range values are errors, both at startup and in `credit check`.
 
 ## Gen2 parallelism: FSDP2, tensor parallel, and domain parallel
 
