@@ -504,7 +504,7 @@ inference:
     forecast_length: "180d"                    # 1460 6-hourly steps = 1 no-leap year
     first_init_date: "1981-01-01"
     last_init_date: "1981-12-31"
-    init_interval: "1d"
+    init_interval: "1D"
 
   single_forecast:
     forecast_length: "30d"                    # 1460 6-hourly steps = 1 no-leap year

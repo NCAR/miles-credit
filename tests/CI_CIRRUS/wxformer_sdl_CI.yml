@@ -1,0 +1,290 @@
+# --------------------------------------------------------------------------------------------------------------------- #
+# CREDIT CIRRUS CI config (gen2) — realtime GFS-initialized forecast from the gen1 wxformer 1h checkpoint.
+#
+# Based on config/gen_2/examples/wxformer_sdl.yml, with every input taken from the gen1 CI config
+# tests/CI_CIRRUS/model_predict_CI.yml (files under /glade/campaign/cisl/vast/pearse), so the gen2 CI
+# reproduces the gen1 CI run:
+#   checkpoint   save_loc
+#   prognostic   GFS init zarr written to /output by `credit realtime` (gen1: credit_gfs_init)
+#   static       static_scalers/gfs_static_norm.nc
+#   forcing      save_loc_dynamic_forcing/solar_irradiance_2026-01-01_0000_2026-12-31_2300.nc
+#   mean / std   static_scalers/{mean,std_residual}_1h_1979_2018_16lev_0.25deg.nc
+#   lat weights  DataLoader/LSM_static_variables_ERA5_zhght.nc
+#   metadata     metadata/era5.yaml
+#
+# Differences from wxformer_sdl.yml needed for the gen1 checkpoint to load:
+#   - model.type "crossformer" (the checkpoint has no SDL noise layers) and the gen1 architecture
+#     (0.25-deg 640x1280 grid, 16 model levels, 1h timestep)
+#   - mean/std normalization (era5_normalizer) instead of the 1-deg bridgescaler
+#   - a deterministic loss instead of ring-crps (no ensemble)
+#
+# Used by tests/CI_CIRRUS/ci-cirrus_v2.yml:
+#   credit check    -c tests/CI_CIRRUS/wxformer_sdl_CI.yml
+#   credit realtime -c tests/CI_CIRRUS/wxformer_sdl_CI.yml --init-time YYYY-MM-DDTHH --steps N --save-dir DIR
+# --------------------------------------------------------------------------------------------------------------------- #
+
+# ---- Checkpoint directory (gen1 save_loc; holds checkpoint.pt) ---- #
+save_loc: '/glade/campaign/cisl/vast/pearse/credit_arxiv_models/wxformer_1h/finetune_final'
+seed: 1000
+
+
+# ---- Data (gen1 data: block) ---- #
+data:
+  source:
+    ERA5:
+      dataset_type: "local"
+      level_coord: "level"
+      levels: [ 10, 30, 40, 50, 60, 70, 80, 90, 95, 100, 105, 110, 120, 130, 136, 137 ]   # gen1 level_ids
+      variables:
+        prognostic:
+          vars_3D: [ 'U', 'V', 'T', 'Q' ]
+          vars_2D: [ 'SP', 't2m', 'V500', 'U500', 'T500', 'Z500', 'Q500' ]
+          # credit realtime (predict.realtime.use_gfs_init) replaces this with the GFS init zarr it writes.
+          path: '/output/*.zarr'
+
+        diagnostic: null
+
+        dynamic_forcing:
+          vars_2D: [ 'tsi' ]
+          path: '/glade/campaign/cisl/vast/pearse/save_loc_dynamic_forcing/solar_irradiance_2026-01-01_0000_2026-12-31_2300.nc'
+
+        static:
+          vars_2D: [ 'Z_GDS4_SFC', 'LSM' ]
+          path: '/glade/campaign/cisl/vast/pearse/static_scalers/gfs_static_norm.nc'
+
+  start_datetime: "1979-01-01"   # gen1 train_years
+  end_datetime: "2018-12-31"
+  timestep: "1h"                 # 1-hourly model (gen1 lead_time_periods: 1)
+
+  history_len: 1
+  forecast_len: 1                # gen2 is 1-indexed (gen1 forecast_len: 0)
+
+  lead_time_periods: 1
+  skip_periods: null
+  static_first: True
+  scaler_type: 'std_new'
+
+  # credit realtime de-normalizes the model output with these.
+  mean_path: '/glade/campaign/cisl/vast/pearse/static_scalers/mean_1h_1979_2018_16lev_0.25deg.nc'
+  std_path: '/glade/campaign/cisl/vast/pearse/static_scalers/std_residual_1h_1979_2018_16lev_0.25deg.nc'
+
+
+# ---- Validation data (gen1 valid_years) ---- #
+validation_data:
+  source:
+    ERA5:
+      dataset_type: "local"
+      level_coord: "level"
+      levels: [ 10, 30, 40, 50, 60, 70, 80, 90, 95, 100, 105, 110, 120, 130, 136, 137 ]
+      variables:
+        prognostic:
+          vars_3D: [ 'U', 'V', 'T', 'Q' ]
+          vars_2D: [ 'SP', 't2m', 'V500', 'U500', 'T500', 'Z500', 'Q500' ]
+          path: '/output/*.zarr'
+
+        diagnostic: null
+
+        dynamic_forcing:
+          vars_2D: [ 'tsi' ]
+          path: '/glade/campaign/cisl/vast/pearse/save_loc_dynamic_forcing/solar_irradiance_2026-01-01_0000_2026-12-31_2300.nc'
+
+        static:
+          vars_2D: [ 'Z_GDS4_SFC', 'LSM' ]
+          path: '/glade/campaign/cisl/vast/pearse/static_scalers/gfs_static_norm.nc'
+
+  start_datetime: "2018-01-01"
+  end_datetime: "2019-12-31"
+  timestep: "1h"
+
+  history_len: 1
+  forecast_len: 1
+
+  lead_time_periods: 1
+  skip_periods: null
+  static_first: True
+  scaler_type: 'std_new'
+
+  mean_path: '/glade/campaign/cisl/vast/pearse/static_scalers/mean_1h_1979_2018_16lev_0.25deg.nc'
+  std_path: '/glade/campaign/cisl/vast/pearse/static_scalers/std_residual_1h_1979_2018_16lev_0.25deg.nc'
+
+
+# ---- Trainer (not used by credit realtime) ---- #
+trainer:
+  type: gen2
+
+  parallelism:
+    data: ddp
+    tensor: 1
+    domain: 1
+
+  activation_checkpoint: True
+
+  load_weights: True
+  load_optimizer: False
+  load_scaler: False
+  load_scheduler: False
+  reload_epoch: False
+
+  skip_validation: False
+  update_learning_rate: False
+
+  save_backup_weights: True
+  save_best_weights: True
+
+  learning_rate: 1.0e-04
+  weight_decay: 0
+
+  train_batch_size: 1
+  valid_batch_size: 1
+
+  batches_per_epoch: 1000
+  valid_batches_per_epoch: 100
+  stopping_patience: 999
+
+  start_epoch: 0
+  num_epoch: 1
+  epochs: &epochs 10
+
+  use_tensorboard: True
+  use_ema: False
+
+  use_scheduler: False
+
+  amp: False
+  grad_accum_every: 1
+  grad_max_norm: 'dynamic'
+
+  thread_workers: 4
+  valid_thread_workers: 4
+  prefetch_factor: 4
+
+
+# ---- Preblocks ---- #
+# gen1 'std_new' scaling: (x - mean) / std with the gen1 mean/std files.
+# gen2 orders input channels prognostic -> static -> dynamic_forcing, which matches gen1 static_first: True.
+preblocks:
+  per_step:
+    norm:
+      type: era5_normalizer
+      args:
+        mean_path: '/glade/campaign/cisl/vast/pearse/static_scalers/mean_1h_1979_2018_16lev_0.25deg.nc'
+        std_path: '/glade/campaign/cisl/vast/pearse/static_scalers/std_residual_1h_1979_2018_16lev_0.25deg.nc'
+    concat:
+      type: concat
+
+
+# ---- Architecture (gen1 model: block, so the checkpoint loads) ---- #
+model:
+  type: "crossformer"
+  frames: 1
+  image_height: &height 640
+  image_width: &width 1280
+  levels: &levels 16
+  channels: 4                       # U, V, T, Q
+  surface_channels: 7               # SP, t2m, V500, U500, T500, Z500, Q500
+  input_only_channels: 3            # tsi, Z_GDS4_SFC, LSM
+  output_only_channels: 0
+
+  patch_width: 1
+  patch_height: 1
+  frame_patch_size: 1
+
+  dim: [ 128, 256, 512, 1024 ]
+  depth: [ 2, 2, 8, 2 ]
+
+  global_window_size: [ 10, 5, 2, 1 ]
+  local_window_size: 10
+  cross_embed_kernel_sizes:
+    - [ 4, 8, 16, 32 ]
+    - [ 2, 4 ]
+    - [ 2, 4 ]
+    - [ 2, 4 ]
+  cross_embed_strides: [ 2, 2, 2, 2 ]
+  attn_dropout: 0.
+  ff_dropout: 0.
+
+  interp: False
+
+  padding_conf:
+    activate: True
+    mode: earth
+    pad_lat: [ 80, 80 ]             # gen1 pad_lat: 80 (gen2 takes [top, bottom])
+    pad_lon: [ 80, 80 ]             # gen1 pad_lon: 80 (gen2 takes [left, right])
+
+  post_conf:
+    activate: True
+    tracer_fixer:
+      activate: True
+      denorm: True
+      tracer_name: [ 'Q', 'Q500' ]
+      tracer_thres: [ 1e-8, 1e-8 ]
+    # Inactive, as in gen1 (where the gen1 parser filled them in); the model requires the keys.
+    global_mass_fixer:
+      activate: False
+      activate_outside_model: False
+    global_water_fixer:
+      activate: False
+      activate_outside_model: False
+    global_energy_fixer:
+      activate: False
+      activate_outside_model: False
+
+
+# ---- Loss (credit realtime reads the output lat/lon from latitude_weights) ---- #
+loss:
+  training_loss: "mse"
+  use_latitude_weights: True
+  latitude_weights: '/glade/campaign/cisl/vast/pearse/DataLoader/LSM_static_variables_ERA5_zhght.nc'
+
+
+# ---- Realtime forecast (credit realtime; gen1 predict: block) ---- #
+# --init-time, --steps and --save-dir on the command line override the forecast window and save_forecast.
+predict:
+  mode: none
+  realtime:
+    use_gfs_init: True                  # download + regrid GFS for --init-time (gen1: credit_gfs_init)
+    initial_condition_path: "/output"
+  forecasts:
+    days: 10
+  interp_pressure:
+    pressure_levels: [ 500.0, 700.0, 850.0 ]
+  ua_var_encoding:
+    zlib: True
+    complevel: 1
+    shuffle: True
+    chunksizes: [ 1, *levels, *height, *width ]
+  pressure_var_encoding:
+    zlib: True
+    complevel: 1
+    shuffle: True
+    chunksizes: [ 1, 1, *height, *width ]
+  surface_var_encoding:
+    zlib: true
+    complevel: 1
+    shuffle: True
+    chunksizes: [ 1, *height, *width ]
+  static_fields: "/glade/campaign/cisl/vast/pearse/static_scalers/gfs_static_whole.nc"
+  metadata: '/glade/campaign/cisl/vast/pearse/metadata/era5.yaml'
+  save_forecast: '/output/model_predict'
+  use_laplace_filter: False
+
+
+# ---- Inference (credit rollout; not used by credit realtime) ---- #
+inference:
+  run_mode: single
+  mode: none
+  save_forecast: '/output/model_predict'
+  single_forecast:
+    forecast_length: "10d"             # gen1 predict.forecasts.days: 10
+    start_datetime: "2021-02-13T00:00Z"  # gen1 predict.forecasts start date
+
+  output:
+    format: netcdf
+    output_interval: null
+    group_by: null
+    variables: null
+    metadata: '/glade/campaign/cisl/vast/pearse/metadata/era5.yaml'
+    encoding:
+      dtype: float32
+      zlib: true
+      complevel: 1

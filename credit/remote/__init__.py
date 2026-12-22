@@ -871,7 +871,9 @@ def check(req: dict) -> dict:
         rep = _Report(path if req.get("yaml") is None else "<yaml>")
         conf = _check_load_config(path, rep)
         if conf is not None:
-            _run_checks(conf, rep, deep=bool(req.get("deep")))
+            # A config file's relative paths resolve against its directory, as in `credit check`.
+            config_path = path if req.get("yaml") is None else None
+            _run_checks(conf, rep, deep=bool(req.get("deep")), config_path=config_path)
     derived = {}
     if conf:
         trainer, model = conf.get("trainer") or {}, conf.get("model") or {}

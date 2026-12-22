@@ -160,10 +160,22 @@ def _build_file_path(date, base_path, file_type="atm", step="f000"):
     return join(base_path, dir_path, file_name)
 
 
+def _storage_options(full_file_path):
+    """
+    fsspec storage options for a GFS file path.
+
+    Anonymous access ("token": "anon") is a gcsfs option for the public Google Cloud bucket;
+    the HTTP filesystem used for NOMADS passes extra options on to aiohttp, which rejects it.
+    """
+    return {"token": "anon"} if str(full_file_path).startswith("gs://") else {}
+
+
 def _load_gfs_variable(variable, full_file_path=None):
     try:
         print("Loading ", variable)
-        with xr.open_dataset(full_file_path, engine="h5netcdf", storage_options={"token": "anon"}) as full_ds:
+        with xr.open_dataset(
+            full_file_path, engine="h5netcdf", storage_options=_storage_options(full_file_path)
+        ) as full_ds:
             sub_ds = full_ds[variable].load()
     except Exception as e:
         print(traceback.format_exc())
@@ -181,7 +193,7 @@ def _load_gfs_data(full_file_path, variables, pool=None):
     Returns:
         xr.Dataset
     """
-    ds = xr.open_dataset(full_file_path, engine="h5netcdf", storage_options={"token": "anon"})
+    ds = xr.open_dataset(full_file_path, engine="h5netcdf", storage_options=_storage_options(full_file_path))
     available_vars = list(ds.data_vars)
     sub_variables = [v for v in variables if v in available_vars]
     load_vars = partial(_load_gfs_variable, full_file_path=full_file_path)

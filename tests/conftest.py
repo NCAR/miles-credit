@@ -21,6 +21,18 @@ def _isolated_credit_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CREDIT_HOME", str(tmp_path_factory.mktemp("credit_home")))
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """Close huggingface_hub's HTTP client while pytest's output streams are still open.
+
+    huggingface_hub closes it in an atexit hook, which runs after pytest has closed its
+    streams; the HTTP library's debug logging then prints "--- Logging error ---" blocks
+    at exit. Closing it here leaves the atexit hook nothing to do.
+    """
+    hf = sys.modules.get("huggingface_hub")  # only if a test imported it
+    if hf is not None and hasattr(hf, "close_session"):
+        hf.close_session()
+
+
 @pytest.fixture(autouse=True)
 def _pbs_account(monkeypatch):
     """Give every test a PBS account and no SLURM account; credit has no built-in fallback (issue #486).

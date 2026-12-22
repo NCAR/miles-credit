@@ -5,6 +5,8 @@ import os
 import sys
 import yaml
 
+from credit.config_paths import resolve_config_paths, resolve_path
+
 from ._common import _DEFAULT_LEVELS_16, _prompt, _prompt_bool, _repo_root
 
 
@@ -148,36 +150,39 @@ def _zarr_dims(glob_path: str) -> list[str] | None:
         return None
 
 
-def _write_reload_config(config_path: str, out_path: str | None = None) -> str:
-    """Patch trainer reload fields and write a reload config next to the checkpoint.
+def _write_job_config(config_path: str, filename: str, reload: bool = False) -> str:
+    """Write a copy of *config_path* to ``<save_loc>/<filename>`` for a batch job to run from; return its path.
 
-    Reads the YAML at *config_path*, sets the five fields required for a clean
-    resume, and writes the result to *out_path* (default ``<save_loc>/config_reload.yml``;
-    ``credit submit`` passes the run directory's ``config_reload.yml``).
-
-    Returns the path to the written reload config.
+    An absolute *filename* is written there instead of under ``save_loc``.
+    Relative paths are made absolute first, since the copy does not live next to the original.
+    With *reload*, the trainer fields required for a clean resume are also set.
     """
     with open(config_path) as f:
         conf = yaml.safe_load(f)
+    resolve_config_paths(conf, config_path)
 
-    trainer = conf.setdefault("trainer", {})
-    trainer["load_weights"] = True
-    trainer["load_optimizer"] = True
-    trainer["load_scaler"] = True
-    trainer["load_scheduler"] = True
-    trainer["reload_epoch"] = True
+    if reload:
+        trainer = conf.setdefault("trainer", {})
+        trainer["load_weights"] = True
+        trainer["load_optimizer"] = True
+        trainer["load_scaler"] = True
+        trainer["load_scheduler"] = True
+        trainer["reload_epoch"] = True
 
-    if out_path:
-        reload_path = out_path
-    else:
-        save_loc = os.path.expandvars(conf.get("save_loc", "."))
-        os.makedirs(save_loc, exist_ok=True)
-        reload_path = os.path.join(save_loc, "config_reload.yml")
-
-    with open(reload_path, "w") as f:
+    path = os.path.join(resolve_path(conf.get("save_loc", "."), config_path), filename)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
         _yaml_dump(conf, f)
+    return path
 
-    return reload_path
+
+def _write_reload_config(config_path: str, out_path: str | None = None) -> str:
+    """Write *config_path* patched to resume from the last checkpoint; return the path written.
+
+    It goes to *out_path* (default ``<save_loc>/config_reload.yml``; ``credit submit``
+    passes the run directory's ``config_reload.yml``).
+    """
+    return _write_job_config(config_path, out_path or "config_reload.yml", reload=True)
 
 
 def _convert(args: argparse.Namespace) -> None:

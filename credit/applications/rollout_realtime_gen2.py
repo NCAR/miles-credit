@@ -29,18 +29,21 @@ import warnings
 import traceback
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
+from multiprocessing import resource_tracker
 from multiprocessing.shared_memory import SharedMemory
 
 import pandas as pd
 import numpy as np
 import torch
 import xarray as xr
+from torch.utils.data import default_collate
 from tqdm import tqdm
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.local import LocalDataset
 from credit.datasets.gen_2.channel_utils import build_channel_layout, resolve_level_ids, resolve_num_levels, update_x
 from credit.preblock import build_preblocks, apply_preblocks
-from credit.models import load_model
+from credit.models import build_trained_shapes, load_model
 from credit.seed import seed_everything
 from credit.distributed import get_rank_info, select_device, setup, distributed_model_wrapper
 from credit.models.checkpoint import load_model_state, load_state_dict_error_handler
@@ -93,7 +96,7 @@ def _inject_tracer_inds(conf):
     for i, vn in enumerate(output_vars):
         if vn in thres_map:
             inds.append(i)
-            thres.append(thres_map[vn])
+            thres.append(float(thres_map[vn]))  # PyYAML reads "1e-8" (no decimal point) as a string
     conf["model"]["post_conf"]["tracer_fixer"]["tracer_inds"] = inds
     conf["model"]["post_conf"]["tracer_fixer"]["tracer_thres"] = thres
     conf["model"]["post_conf"]["tracer_fixer"]["denorm"] = False
@@ -149,9 +152,15 @@ def _build_output_denorm(conf, device, dtype=torch.float32):
     )
 
 
-def _sample_to_batch(sample):
-    """Add batch dim and wrap LocalDataset sample for preblock input."""
-    return {"era5": {"input": {k: v.unsqueeze(0) for k, v in sample["input"].items()}, "metadata": sample["metadata"]}}
+def _sample_to_batch(sample, source_name):
+    """Turn one LocalDataset sample into a batch of one for the preblocks.
+
+    Collates the sample the way the training DataLoader does (tensors gain a batch dim,
+    metadata ints become tensors), then nests it as ``{data_type: {source_name: ...}}``,
+    the layout MultiSourceDataset produces and the concat preblock expects.
+    """
+    batch = default_collate([sample])
+    return {data_type: {source_name: data} for data_type, data in batch.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +304,7 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
     if mode == "none":
         model = load_model(conf, load_weights=True).to(device)
     elif mode == "ddp":
-        model = load_model(conf).to(device)
+        model = build_trained_shapes(load_model(conf), conf).to(device)
         model = distributed_model_wrapper(conf, model, device)
         ckpt = torch.load(
             os.path.join(os.path.expandvars(conf["save_loc"]), "checkpoint.pt"),
@@ -326,8 +335,8 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
 
     # ---- Load full initial state ----
     sample_full = dataset[(init_time, 0)]
-    batch_full = _sample_to_batch(sample_full)
-    x = apply_preblocks(preblocks, batch_full, device=device)["input"].float()  # (1, C_in, 1, H, W)
+    batch_full = _sample_to_batch(sample_full, dataset.curr_source_name)
+    x = apply_preblocks(preblocks, batch_full, device=device)["x"].float()  # (1, C_in, 1, H, W)
 
     results = []
     x_init = None
@@ -352,6 +361,11 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
             shm = SharedMemory(create=True, size=y_phys.nbytes)
             shm_arr = np.ndarray(y_phys.shape, dtype=y_phys.dtype, buffer=shm.buf)
             shm_arr[:] = y_phys
+            # The save worker unlinks the block, so stop this process's resource tracker
+            # from tracking it too (otherwise it "cleans up" already-removed blocks at exit).
+            del shm_arr  # release the view on shm.buf so the handle can be closed
+            resource_tracker.unregister(shm._name, "shared_memory")
+            shm.close()  # closes only this process's mapping; the block lives until unlinked
             result = pool.apply_async(
                 _save_worker,
                 (shm.name, y_phys.shape, y_phys.dtype, init_str, step, fhr_per_step, lat, lon, meta_data, conf),
@@ -362,8 +376,8 @@ def run_forecast(conf, init_time: pd.Timestamp, n_steps: int, save_dir: str, poo
             if step < n_steps:
                 t_next = init_time + step * dt
                 sample_frc = dataset[(t_next, 1)]  # only dynamic_forcing
-                batch_frc = _sample_to_batch(sample_frc)
-                x_frc = apply_preblocks(preblocks, batch_frc, device=device)["input"].float()
+                batch_frc = _sample_to_batch(sample_frc, dataset.curr_source_name)
+                x_frc = apply_preblocks(preblocks, batch_frc, device=device)["x"].float()
                 # Pass the FULL prediction: update_x indexes the prognostic
                 # channels via each group's src_slice, which with multiple
                 # sources are not a leading contiguous block.
@@ -425,6 +439,7 @@ Examples:
     )
 
     args = parser.parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
 
     # ---- Logging ----
     root = logging.getLogger()
@@ -442,6 +457,8 @@ Examples:
         "rollout_realtime_gen2.py requires the v2 nested data schema. For v1 configs use rollout_realtime.py."
     )
 
+    # Relative paths in the config resolve against its directory, not the cwd.
+    resolve_config_paths(conf, args.model_config)
     conf["save_loc"] = os.path.expandvars(conf["save_loc"])
     _inject_flat_schema(conf)
 

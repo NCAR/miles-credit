@@ -5,6 +5,7 @@ GlobalEnergyFixer, GlobalEnergyFixerUpDown), Reconstruct, ExpTransform,
 SquareTransform, and BridgeScalerTransform (postblock scaler).
 """
 
+import importlib.util
 import yaml
 import os
 import logging
@@ -709,3 +710,21 @@ if __name__ == "__main__":
     ch = logging.StreamHandler()
     ch.setFormatter(formatter)
     root.addHandler(ch)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch_harmonics") is None, reason="requires the 'spectral' extra")
+def test_skebs_default_truncation_is_version_independent():
+    """lmax-sized SKEBS parameters must keep their shape across torch-harmonics versions.
+
+    torch-harmonics 0.8.1 halved the default lmax on equiangular grids; SKEBS passes lmax = nlat explicitly.
+    """
+    from torch import nn
+
+    from credit.skebs import SKEBS
+
+    skebs = SKEBS.__new__(SKEBS)
+    nn.Module.__init__(skebs)
+    skebs.nlat, skebs.nlon, skebs.lmax, skebs.mmax, skebs.grid = 32, 64, None, None, "equiangular"
+    skebs.initialize_sht()
+    assert skebs.lmax == 32
+    assert skebs.mmax <= 33

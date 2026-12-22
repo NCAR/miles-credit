@@ -3,6 +3,7 @@
 import argparse
 import copy
 import hashlib
+import io
 import math
 import os
 import re
@@ -12,6 +13,7 @@ import textwrap
 
 import yaml
 
+from credit.config_paths import resolve_config_paths, resolve_path
 from credit.pbs import DERECHO_MPICH_GTL_FIX, PBSDSH_DERECHO_MODULES, _pbsdsh_launch_block
 
 from ._common import (
@@ -26,7 +28,7 @@ from ._common import (
     queue_cluster_error,
     torchrun_args_error,
 )
-from ._convert import _write_reload_config
+from ._convert import _write_reload_config, _yaml_dump
 from credit import runs
 from credit.runs import SchedulerError, submit_job
 
@@ -46,14 +48,36 @@ def _preprocess(args: argparse.Namespace) -> None:
     from credit.applications.preprocess import main
 
     sys.argv = ["credit-preprocess", "-c", args.config, "--backend", args.backend]
+    if getattr(args, "from_stats", None):
+        sys.argv += ["--from-stats", *args.from_stats]
     main()
 
 
 def _rollout(args: argparse.Namespace) -> None:
+    from credit.rollout_args import check_rollout_flags
+
+    if getattr(args, "ensemble_size", None) is not None:
+        sys.exit(
+            "credit rollout: error: --ensemble-size is not supported by gen2 rollout yet. "
+            "Run members separately (e.g. with --noise-scale for SDL models)."
+        )
+    try:
+        check_rollout_flags(getattr(args, "run_mode", None), getattr(args, "init_time", None))
+    except ValueError as exc:
+        sys.exit(f"credit rollout: error: {exc}")
+
     print("Starting credit rollout: loading imports ...", file=sys.stderr, flush=True)
     from credit.applications.rollout_gen2 import main
 
     argv = ["credit-rollout", "-c", args.config, "-p", str(args.procs)]
+    for flag, value in (
+        ("--run-mode", getattr(args, "run_mode", None)),
+        ("--init-time", getattr(args, "init_time", None)),
+        ("--save-dir", getattr(args, "save_dir", None)),
+        ("--mode", getattr(args, "mode", None)),
+    ):
+        if value is not None:
+            argv += [flag, value]
     sys.argv = argv
     main()
 
@@ -1604,8 +1628,9 @@ def _plan(request: dict, cli: argparse.Namespace | None = None) -> dict:
 
     *cli* is ``credit submit``'s parsed arguments (see :func:`_submit`); it is never
     part of a remote request.  It keeps what the CLI has always done: the config
-    may be any YAML file (no path scope; ``save_loc`` defaults to ``.`` with only
-    ``$VARS`` expanded), option values are the user's own and are not restricted,
+    may be any YAML file (no path scope; ``save_loc`` defaults to ``.``, and a
+    relative one is resolved against the config's directory, as for a remote
+    plan), option values are the user's own and are not restricted,
     ``--torchrun`` / ``--torchrun-args`` apply, ``mem: auto`` is sized for the
     job's mode, and each job carries ``job_name`` (the name its script sets,
     which the CLI keeps) and, after the first in a chain, ``depend_placeholder``:
@@ -1625,13 +1650,13 @@ def _plan(request: dict, cli: argparse.Namespace | None = None) -> dict:
     options = {**_PLAN_OPTION_DEFAULTS, **(request.get("options") or {})}
     if cli is None:
         source_config, data, conf, parent = _load_plan_config(request)
-        save_loc = runs.expand(conf["save_loc"])
+        save_loc = resolve_path(conf["save_loc"], source_config)
     else:
         source_config, parent = os.path.abspath(request["config"]), None
         with open(source_config, "rb") as f:
             data = f.read()
         conf = yaml.safe_load(data) or {}
-        save_loc = os.path.expandvars(conf.get("save_loc", "."))
+        save_loc = resolve_path(conf.get("save_loc", "."), source_config)
     if parent is not None and kind != "train":
         raise SubmitError("resume_from applies to train runs only")
     run_id = request.get("run_id") or runs.new_run_id(kind)
@@ -1838,9 +1863,27 @@ def _submit_planned(plan: dict, data: bytes | None, created_by: str, submit=None
         os.close(lock_fd)  # releases the lock
 
 
+def _with_absolute_paths(data: bytes, config_path: str) -> bytes:
+    """Return config *data* with its relative paths made absolute against *config_path*'s directory.
+
+    The run's ``config.yml`` snapshot does not live next to the original config, so a
+    relative ``save_loc`` or ``scaler_path`` copied as written would resolve against the
+    run directory.  *data* comes back unchanged, comments and all, when it has none.
+    """
+    conf = yaml.safe_load(data)
+    if not isinstance(conf, dict) or not resolve_config_paths(conf, config_path):
+        return data
+    buf = io.StringIO()
+    _yaml_dump(conf, buf)
+    return buf.getvalue().encode()
+
+
 def _submit_locked(plan: dict, data: bytes | None, created_by: str, submit=None) -> dict:
     """The body of :func:`_submit_planned`, run while holding the run's submit lock."""
     run_id, run_dir = plan["run_id"], plan["run_dir"]
+    if data is None:
+        with open(plan["config"], "rb") as f:
+            data = f.read()
     scheduler = plan["target"]["scheduler"]
     create = dict(
         created_by=created_by,
@@ -1849,7 +1892,7 @@ def _submit_locked(plan: dict, data: bytes | None, created_by: str, submit=None)
         epochs_per_job=plan["epochs_per_job"],
         run_dir=run_dir,
         parent_run_id=plan["parent_run_id"],
-        config_bytes=data,
+        config_bytes=_with_absolute_paths(data, plan["config"]),
     )
     args = (run_id, plan["kind"], plan["config"], plan["save_loc"], plan["target"])
     try:
@@ -2064,6 +2107,7 @@ def _submit(args: argparse.Namespace) -> None:
     is also copied to ``<save_loc>/pbs_scripts/`` (``slurm_scripts/``) and
     submitted from there, as ``credit submit`` always has.
     """
+    args.config = os.path.abspath(args.config)  # so errors report a full path
     request = _cli_request(args)
     kind = request["kind"]
     ctx = _scheduler_ctx(args)
@@ -2106,9 +2150,8 @@ def _submit(args: argparse.Namespace) -> None:
 
     job_ids = [job["job_id"] for job in result["jobs"]]
     if kind == "rollout":
-        save_forecast = conf.get("inference", {}).get("save_forecast") or conf.get("predict", {}).get(
-            "save_forecast", "<save_forecast in config>"
-        )
+        save_forecast = conf.get("inference", {}).get("save_forecast") or conf.get("predict", {}).get("save_forecast")
+        save_forecast = resolve_path(save_forecast, args.config) if save_forecast else "<save_forecast in config>"
         monitor = "squeue -u $USER" if ctx["name"] == "SLURM" else "qstat -u $USER"
         logger.info(
             "\nSubmitted %d parallel rollout jobs.\nOutput will be written to: %s\nMonitor with:\n  %s",

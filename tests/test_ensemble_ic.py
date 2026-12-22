@@ -14,6 +14,8 @@ Covers:
 These tests run on CPU and do not require a GPU or any data files.
 """
 
+import importlib.util
+
 import numpy as np
 import pytest
 import torch
@@ -133,6 +135,10 @@ class TestColorNoise:
 # ===========================================================================
 
 
+# Skip only when torch-harmonics is not installed; an installed-but-broken build must fail, not skip.
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch_harmonics") is None, reason="requires the 'spectral' extra (torch-harmonics)"
+)
 class TestSphericalNoise:
     def test_output_shape(self, x):
         noise = SphericalNoise(amplitude=0.1, smoothness=2.0, length_scale=3.0)

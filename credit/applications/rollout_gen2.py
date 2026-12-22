@@ -8,7 +8,7 @@ flows through preblocks → model → postblocks → assemble_rollout_batch at e
 No manual denormalization, no flat-tensor surgery (update_x / build_channel_layout).
 
 Config key:  inference.run_mode   (batch | single)
-CLI override: --run-mode, --init-time, --save-dir, --noise-scale
+CLI override: --run-mode, --init-time, --save-dir, --mode, --noise-scale
 
 Optional ``inference.noise_scale`` multiplies the learned noise amplitude of every
 StochasticDecompositionLayer (SDL) in an ensemble model before rollout: ``0.0``
@@ -27,7 +27,7 @@ Usage
     python rollout_gen2.py -c config.yml --noise-scale 0.5
 
 # Multi-GPU DDP:
-    torchrun --standalone --nproc-per-node=4 rollout_gen2.py -c config.yml
+    torchrun --standalone --nproc-per-node=4 -m credit.applications.rollout_gen2 -c config.yml
 """
 
 import logging
@@ -35,13 +35,14 @@ import multiprocessing as mp
 import os
 import sys
 import warnings
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 import pandas as pd
 import torch
 import torch.distributed as dist
 import yaml
 from torch.utils.data import DataLoader
 
+from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.multi_source import MultiSourceDataset
 from credit.datasets.gen_2.channel_utils import ChannelSchema
 from credit.datasets.gen_2._utils import to_calendar  # pyright: ignore[reportPrivateUsage]
@@ -49,6 +50,7 @@ from credit.distributed import get_rank_info, select_device, setup
 from credit.models.wxformer.stochastic_decomposition_layer import scale_sdl_noise
 from credit.output_gen2 import ForecastWriter
 from credit.postblock import build_postblocks
+from credit.rollout_args import apply_cli_overrides, check_rollout_flags, init_time_arg
 from credit.preblock import attach_channel_schema, build_preblocks
 from credit.seed import seed_everything
 from credit.trainers.rollout_utils import (
@@ -74,7 +76,8 @@ os.environ["MKL_NUM_THREADS"] = "1"
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
+def _build_parser() -> ArgumentParser:
+    """Build the ``rollout_gen2`` argument parser (``credit rollout`` forwards its flags here)."""
     parser = ArgumentParser(
         description="CREDIT Gen2 combined batch + single-forecast rollout.",
         epilog="""
@@ -86,7 +89,7 @@ Examples:
       python rollout_gen2.py -c config.yml --run-mode single --init-time 2020-06-01T00
 
   # Multi-GPU DDP:
-      torchrun --standalone --nproc-per-node=4 rollout_gen2.py -c config.yml
+      torchrun --standalone --nproc-per-node=4 -m credit.applications.rollout_gen2 -c config.yml
         """,
     )
     parser.add_argument("-c", "--config", dest="model_config", required=True, help="Path to Gen2 YAML config.")
@@ -99,13 +102,21 @@ Examples:
     )
     parser.add_argument(
         "--init-time",
-        type=str,
+        type=init_time_arg,
         default=None,
-        help="Single-forecast init time (ISO 8601, e.g. 2020-06-01T00). "
-        "Overrides inference.single_forecast.start_datetime.",
+        help="Single-forecast init time in naive UTC (ISO 8601, e.g. 2020-06-01T00). "
+        "Overrides inference.single_forecast.start_datetime and implies --run-mode single.",
     )
     parser.add_argument(
         "--save-dir", type=str, default=None, help="Output directory. Overrides inference.save_forecast."
+    )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default=None,
+        choices=["none", "ddp", "fsdp"],
+        help="Distributed backend. Overrides inference.mode (use 'none' for a single process without "
+        "torchrun). Unrelated to --run-mode, which picks batch vs single forecasts.",
     )
     parser.add_argument(
         "--noise-scale",
@@ -123,7 +134,23 @@ Examples:
         default=False,
         help="Emit INFO logs from all workers, not just rank 0. Useful for debugging per-worker issues.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def _parse_args(argv: list[str] | None = None) -> Namespace:
+    """Parse and cross-validate rollout arguments (``argv=None`` reads ``sys.argv``)."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        check_rollout_flags(args.run_mode, args.init_time)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
+def main() -> None:
+    args = _parse_args()
+    args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
 
     # ── Load config ──────────────────────────────────────────────────────────
     try:
@@ -139,24 +166,18 @@ Examples:
     )
     assert "inference" in conf, "Config is missing an 'inference:' section. Use example-end-to-end.yml as a template."
 
+    # Relative paths in the config resolve against its directory, not the cwd.
+    # Done before the CLI overrides, so --save-dir stays relative to the cwd like any other CLI path.
+    resolve_config_paths(conf, args.model_config)
     conf["save_loc"] = os.path.expandvars(conf["save_loc"])
 
     # ── CLI overrides ─────────────────────────────────────────────────────────
-    inf_conf = conf["inference"]
-    if args.run_mode is not None:
-        inf_conf["run_mode"] = args.run_mode
-    if args.save_dir is not None:
-        inf_conf["save_forecast"] = args.save_dir
-    if args.init_time is not None:
-        inf_conf.setdefault("single_forecast", {})["start_datetime"] = args.init_time
-        inf_conf["run_mode"] = "single"  # --init-time implies single mode
-    if args.noise_scale is not None:
-        inf_conf["noise_scale"] = args.noise_scale
+    inf_conf = apply_cli_overrides(conf["inference"], args)
 
     run_mode = inf_conf.get("run_mode", "batch")
     assert run_mode in ("batch", "single"), f"inference.run_mode must be 'batch' or 'single', got {run_mode!r}"
 
-    save_dir = os.path.expandvars(inf_conf["save_forecast"])
+    save_dir = os.path.expanduser(os.path.expandvars(inf_conf["save_forecast"]))
     os.makedirs(save_dir, exist_ok=True)
 
     # ── Inference-scoped data/preblocks/postblocks overrides ────────────────────

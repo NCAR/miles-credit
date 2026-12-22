@@ -213,8 +213,81 @@ def test_r2score_per_variable(tmp_path):
         ss_res = torch.mean((p - t) ** 2).item()
         target_mean = torch.mean(t).item()
         ss_tot = torch.mean((t - target_mean) ** 2).item()
-        expected = 1.0 - ss_res / (ss_tot + 1e-12)
+        expected = 1.0 - ss_res / ss_tot
         assert out[f"r2score/{var_key}"] == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-4, 1e-8, 1e-12])
+def test_r2score_independent_of_units(tmp_path, scale):
+    """R² is unit-free: rescaling pred and target together does not change it, even for tiny units.
+
+    With the former fixed 1e-12 epsilon, a field scaled by 1e-8 (ss_tot ~1e-16, like a moisture tendency
+    in kg kg-1 s-1) scored R² ≈ 1 whatever the forecast.
+    """
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    g = torch.Generator().manual_seed(7)
+    target = {
+        VAR_T: torch.randn(2, N_LEVELS, 1, 4, 5, generator=g),
+        VAR_SP: torch.randn(2, 1, 1, 4, 5, generator=g),
+        VAR_PRECIP: torch.randn(2, 1, 1, 4, 5, generator=g),
+    }
+    noise = {k: torch.randn(v.shape, generator=g) for k, v in target.items()}
+    pred = {k: (target[k] + noise[k]) * scale for k in target}
+    state = {"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": {k: v * scale for k, v in target.items()}}}
+    out = metric(state)
+    for var_key in metric.var_keys:
+        t, n = target[var_key].double(), noise[var_key].double()
+        expected = 1.0 - (n**2).mean() / ((t - t.mean()) ** 2).mean()
+        assert out[f"r2score/{var_key}"] == pytest.approx(expected.item(), abs=1e-4)
+        assert out[f"r2score/{var_key}"] < 0.5  # noise as large as the signal: no spurious skill
+
+
+@pytest.mark.parametrize("value", [3.0, 0.0])
+def test_r2score_constant_target_is_nan(tmp_path, value):
+    """R² is undefined for a constant target (ss_tot = 0), including an all-zero one: the score is NaN,
+    never ±inf, whether or not the forecast matches."""
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    const = {
+        k: torch.full(shape, value)
+        for k, shape in [(VAR_T, (2, N_LEVELS, 1, 4, 5)), (VAR_SP, (2, 1, 1, 4, 5)), (VAR_PRECIP, (2, 1, 1, 4, 5))]
+    }
+    for offset in (0.0, 1e-3, 1.0, 1e3):
+        pred = {k: v + offset for k, v in const.items()}
+        out = metric({"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": const}})
+        for var_key in metric.var_keys:
+            assert np.isnan(out[f"r2score/{var_key}"]), (value, offset, var_key)
+        assert np.isnan(out["r2score"])  # every variable is constant
+
+
+def test_r2score_aggregate_skips_constant_variable(tmp_path):
+    """One constant-target variable (e.g. dry-region precip) is NaN but leaves the aggregate defined."""
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    pred, target = _make_state_dict()["y_processed"]["ERA5"], _make_state_dict(seed=1)["y_processed"]["ERA5"]
+    target = {**target, VAR_PRECIP: torch.zeros_like(target[VAR_PRECIP])}
+    out = metric({"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": target}})
+    assert np.isnan(out[f"r2score/{VAR_PRECIP}"])
+    others = [out[f"r2score/{k}"] for k in metric.var_keys if k != VAR_PRECIP]
+    assert out["r2score"] == pytest.approx(np.mean(others), rel=1e-6)
+
+
+def test_rmse_aggregate_still_propagates_nan(tmp_path):
+    """Only metrics that opt in skip NaN variables; a NaN RMSE still surfaces in the aggregate."""
+    metric = _make_metric(RMSEMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    state = _make_state_dict()
+    state["y_processed"]["ERA5"][VAR_SP] = torch.full_like(state["y_processed"]["ERA5"][VAR_SP], float("nan"))
+    assert np.isnan(metric(state)["rmse"])
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs Apple-silicon MPS")
+def test_r2score_runs_on_mps(tmp_path):
+    """MPS has no float64; R² must score MPS tensors (it is in DEFAULT_METRIC_TYPES)."""
+    metric = _make_metric(R2ScoreMetric, _make_scaler_file(tmp_path), var_weighting="none")
+    state = _make_state_dict()
+    cpu = metric(state)
+    mps_state = {k: {"ERA5": {v: t.to("mps") for v, t in d["ERA5"].items()}} for k, d in state.items()}
+    out = metric(mps_state)
+    for var_key in metric.var_keys:
+        assert out[f"r2score/{var_key}"] == pytest.approx(cpu[f"r2score/{var_key}"], abs=1e-5)
 
 
 def test_r2score_perfect_forecast(tmp_path):
@@ -248,9 +321,7 @@ def test_r2score_climatology_forecast(tmp_path):
     state = {"y_processed": {"ERA5": pred}, "y_target_processed": {"ERA5": target}}
     out = metric(state)
     for var_key in metric.var_keys:
-        # R² is near 0; small deviations from the epsilon in the denominator
-        # are largest for low-variance variables (e.g. precip ~1e-8).
-        assert out[f"r2score/{var_key}"] == pytest.approx(0.0, abs=1e-2)
+        assert out[f"r2score/{var_key}"] == pytest.approx(0.0, abs=1e-4)
 
 
 def test_log_variance_ratio_per_variable(tmp_path):

@@ -28,7 +28,7 @@ save_loc: '/path/to/workspace/'
 seed: 1000
 ```
 
-- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. 
+- **`save_loc`**: Directory where model weights, logs, and scripts are stored. If it doesn’t exist, CREDIT will create it automatically. The models weights can be large, so make sure ample storage is available. In gen2, a relative `save_loc` resolves against the config file's directory (see [`credit submit`](cli.md)); gen1 resolves it against the current directory.
 
 - **`seed`**: Random seed for reproducibility. Changing this affects experiment results.  
 
@@ -420,6 +420,20 @@ save_metric_vars: True
 - **`False` or `[]`** → Saves only **bulk metrics** (averaged over all variables).  
 
 💡 *Reducing the number of tracked variables speeds up training logs.*  
+
+---
+
+### Spectral-Norm Guard
+
+```yaml
+sn_guard: {enabled: true, min_norm: 0.5, reinit_iters: 20, warn_first: 3, warn_every: 100}
+```
+
+- Applies only to models with `use_spectral_norm: true`; on by default. `sn_guard: false` turns it off.
+- Keeps each spectral-norm module's power-iteration vectors from collapsing to zero, and repairs degenerate ones
+  loaded from a checkpoint. Counts go to `training_log.csv` as `train_sn_recoveries` / `train_sn_reinits`.
+- `min_norm` must be between 0 and 1, `reinit_iters` and `warn_first` at least 0, `warn_every` at least 1. Unknown
+  keys are rejected. See [Training](Training.md#spectral-norm-guard-sn_guard) for details.
 
 ---
 
@@ -866,6 +880,46 @@ padding_conf:
 
 💡 *Padding ensures continuity at boundaries, preventing artifacts in global simulations.*  
 
+#### Optional `earth`-mode settings (WXFormer longitude halo, pole vector flip)
+
+Both are off by default and add no parameters, so existing checkpoints load unchanged and either can be switched on
+for inference only. `credit check` validates them.
+
+For a 0.25° ERA5 grid (721 × 1440) with `cross_embed_strides: [2, 2, 2, 2]`, `global_window_size: [10, 5, 2, 1]`
+and `local_window_size: 10`, the geometry of `config/gen_2/examples/wxformer_era5_025deg_6hr.yml`:
+
+```yaml
+padding_conf:
+    activate: True
+    mode: earth
+    pad_lat: [40, 40]
+    pad_lon: [80, 80]                          # 80 and 1440 are multiples of 2*2*2*2 = 16
+    refresh_lon_halo: true                     # WXFormer only
+    pole_flip_vars:                            # eastward and northward vector components
+        - ERA5/prognostic/3d/u_component_of_wind
+        - ERA5/prognostic/3d/v_component_of_wind
+    pole_flip_offsets: auto                    # default; or {var_key: offsets}, or 0
+```
+
+- **`refresh_lon_halo`** (WXFormer, `type: wxformer_base` / `wxformer`, only) → rebuilds the longitude halo from the
+  real columns before every cross-embed layer, 3×3 convolution and attention block, instead of letting the
+  convolutions zero-pad the outer edge of the padded grid. Without it a narrow `pad_lon` leaves a seam at the grid's
+  first/last column that grows in rollouts. Needs `mode: earth`, a symmetric `pad_lon`, and `pad_lon` and
+  `image_width` divisible by the total longitude downsampling (the product of `cross_embed_strides`, times
+  `patch_width` when the cube embedding is on: 16 for strides `[2, 2, 2, 2]`, 32 for the default `[4, 2, 2, 2]`).
+  Set `pad_lon` explicitly: an omitted one means `TensorPadding`'s 40 columns, which neither divides. A 1° grid
+  (360 columns) cannot use it with these strides. Other models warn and ignore it.
+  Not compatible with domain parallelism.
+- **`pole_flip_vars`** → variable keys whose sign reverses across a pole (the u and v components of horizontal
+  vectors). The pole padding copies the rows nearest each pole with a 180° longitude shift; these variables are
+  negated in those rows so the padded winds point the right way. Works with every model that uses `TensorPadding`.
+  `load_model` turns the names into channel indices from the run's `channel_schema.yaml` (or the data config).
+- **`pole_flip_offsets`** → the flip acts on the normalized input, so for a standardized channel
+  z = (x − μ)/σ the physical flip x → −x is z → −z − 2μ/σ. `auto` (the default) reads μ and σ per level from the
+  input `bridgescaler_transform` preblocks (the first one with a scaler for the variable) and needs a standardizing
+  scaler; for MinMax, quantile or other scalers give a dict `{var_key: number or per-level list}` (missing keys mean
+  0), or `0` for zero-mean channels.
+
 ---
 ### Summary of Key Padding Recommendations  
 
@@ -875,6 +929,9 @@ padding_conf:
 | `padding_conf.mode` | `'earth'` | Uses **Earth-system-specific padding**. |
 | `padding_conf.pad_lat` | `80` | Adjust based on dataset resolution. |
 | `padding_conf.pad_lon` | `80` | Ensures global continuity. |
+| `padding_conf.refresh_lon_halo` | `false` | WXFormer only; exact longitude halo at every layer (see above). |
+| `padding_conf.pole_flip_vars` | none | u/v variable keys to negate in the pole padding. |
+| `padding_conf.pole_flip_offsets` | `auto` | 2μ/σ per level from the input scaler, or an explicit dict. |
 
 
 Here is a **vastly expanded** and **fully structured** explanation of the **post-processing (`post_conf`) section** in **CREDIT**. This covers **conservation schemes, tracer corrections, and energy/mass balance adjustments** in depth.  
@@ -903,6 +960,8 @@ post_conf:
 SKEBS introduces **stochastic perturbations** to correct **underdispersed forecasts** in weather models.  
 
 Based on [Berner, J., Shutts, G. J., Leutbecher, M., & Palmer, T. N. (2009). A spectral stochastic kinetic energy backscatter scheme and its impact on flow-dependent predictability in the ECMWF ensemble prediction system. Journal of the Atmospheric Sciences, 66(3), 603-626. ](https://journals.ametsoc.org/view/journals/atsc/66/3/2008jas2677.1.xml)
+
+SKEBS needs the optional `spectral` extra: `pip install "miles-credit[spectral]"`.
 
 - **`True`** → Enables **kinetic energy backscatter corrections** (experimental).  
 - **`False`** → Disables SKEBS.  
