@@ -19,7 +19,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
       AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
-      CI_CONFIG: tests/CI_CIRRUS/wxformer_sdl_CI.yml
+      CI_CONFIG: tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml
       FORECAST_DIR: /output/forecast
       FORECAST_STEPS: 4
     steps:
@@ -48,7 +48,7 @@ jobs:
         run: |
           # Init time: the most recent 6-hourly GFS cycle already posted on NOMADS,
           # found when the job runs.
-          INIT_TIME=$(bash tests/CI_CIRRUS/dateChange.sh)
+          INIT_TIME=$(bash tests/e2e/gpu_cirrus/dateChange.sh)
           echo "Init time: ${INIT_TIME}"
 
           credit realtime -c "$CI_CONFIG" \

@@ -9,7 +9,7 @@ Covers:
     divisibility / non-Linear validation errors, and the reduced form:
     spectral-norm-wrapped blocks are skipped (replicated) with a warning
 
-The multi-GPU tp=2 vs tp=1 parity run lives in tests/manual/gen2_parallelism/.
+The multi-GPU tp=2 vs tp=1 parity run lives in tests/hpc_manual/gen2_parallelism/.
 """
 
 import logging

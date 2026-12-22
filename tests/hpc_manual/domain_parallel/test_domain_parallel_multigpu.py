@@ -1,7 +1,7 @@
 """Multi-GPU integration test for domain parallelism.
 
 Run with:
-    torchrun --nproc-per-node 2 tests/test_domain_parallel_multigpu.py
+    torchrun --nproc-per-node 2 tests/hpc_manual/domain_parallel/test_domain_parallel_multigpu.py
 
 Verifies that a simple model produces the same output when run with
 domain parallelism (sharded across 2 GPUs) vs single-GPU baseline.

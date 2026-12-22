@@ -17,7 +17,7 @@
 # spawns nproc-per-node children per MPI rank (N^2 processes) and NCCL
 # fails on duplicate GPUs. MPI sets the rank env vars get_rank_info() reads.
 #
-# Submit:  qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/manual/gen2_parallelism/run_smoke_2node.pbs
+# Submit:  qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/hpc_manual/gen2_parallelism/run_smoke_2node.pbs
 
 set -u
 module --force purge
@@ -37,7 +37,7 @@ export MPICH_GPU_MANAGED_MEMORY_SUPPORT_ENABLED=1
 # ProcessGroupNCCL init fails ("no GPUs found"). Matches credit submit.
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 
-CFG=tests/manual/gen2_parallelism/configs/smoke_v2parallel_combo_derecho.yml
+CFG=tests/hpc_manual/gen2_parallelism/configs/smoke_v2parallel_combo_derecho.yml
 LOG="$LOGDIR/combo_8gpu.log"
 
 nodes_arr=($(sort -u "$PBS_NODEFILE"))

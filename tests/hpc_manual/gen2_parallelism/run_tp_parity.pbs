@@ -22,7 +22,7 @@
 # within a few steps — see check_parity.py).
 #
 # Submit from a Casper or Derecho login node:
-#   qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/manual/gen2_parallelism/run_tp_parity.pbs
+#   qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/hpc_manual/gen2_parallelism/run_tp_parity.pbs
 
 set -u
 module --force purge
@@ -42,7 +42,7 @@ export NCCL_SOCKET_IFNAME=lo
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 export MPICH_GPU_MANAGED_MEMORY_SUPPORT_ENABLED=1
 
-CFGDIR=tests/manual/gen2_parallelism/configs
+CFGDIR=tests/hpc_manual/gen2_parallelism/configs
 SUMMARY="$LOGDIR/SUMMARY.txt"
 : > "$SUMMARY"
 
@@ -122,9 +122,9 @@ else
 fi
 
 # ── Parity gate ─────────────────────────────────────────────────────────────
-if $PYCHK tests/manual/gen2_parallelism/check_parity.py "$LOGDIR/tp1.log" "$LOGDIR/tp2.log"; then
+if $PYCHK tests/hpc_manual/gen2_parallelism/check_parity.py "$LOGDIR/tp1.log" "$LOGDIR/tp2.log"; then
   echo "PASS  parity: tp1 == tp2 (exact)" | tee -a "$SUMMARY"
-elif $PYCHK tests/manual/gen2_parallelism/check_parity.py "$LOGDIR/tp1.log" "$LOGDIR/tp2.log" --rtol 1e-4; then
+elif $PYCHK tests/hpc_manual/gen2_parallelism/check_parity.py "$LOGDIR/tp1.log" "$LOGDIR/tp2.log" --rtol 1e-4; then
   echo "PASS  parity: tp1 ~= tp2 (within 1e-4 — fp reassociation in the rowwise all_reduce)" | tee -a "$SUMMARY"
 else
   echo "FAIL  parity: tp1 != tp2 — TP wiring bug, see $LOGDIR" | tee -a "$SUMMARY"

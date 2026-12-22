@@ -10,7 +10,7 @@ and the `credit-main-derecho` conda env.
 ## Run the whole matrix
 
 ```bash
-qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/manual/gen2_parallelism/run_smoke.pbs
+qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/hpc_manual/gen2_parallelism/run_smoke.pbs
 ```
 
 Results (per-mode PASS/FAIL + log tails) are written to
@@ -23,7 +23,7 @@ Results (per-mode PASS/FAIL + log tails) are written to
 torchrun --nnodes=1 --nproc-per-node=2 \
   --rdzv-backend=c10d --rdzv-endpoint=localhost:29500 \
   applications/train_gen2.py \
-  -c tests/manual/gen2_parallelism/configs/smoke_v2parallel_fsdp2_derecho.yml
+  -c tests/hpc_manual/gen2_parallelism/configs/smoke_v2parallel_fsdp2_derecho.yml
 ```
 
 ## Configs and the GPU count each mode needs
@@ -44,7 +44,7 @@ reuses `crossformer.py`'s conv-based Transformer/Attention, which declares
 no `_tp_plan`. Its acceptance gate is its own run:
 
 ```bash
-qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/manual/gen2_parallelism/run_tp_parity.pbs
+qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/hpc_manual/gen2_parallelism/run_tp_parity.pbs
 ```
 
 This trains `wxformer_column` twice on 4 GPUs with the same dp layout and

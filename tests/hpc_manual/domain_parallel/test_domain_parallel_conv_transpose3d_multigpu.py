@@ -1,7 +1,7 @@
 """Multi-GPU integration tests for DomainParallelConvTranspose3d.
 
 Run with:
-    torchrun --nproc-per-node 2 tests/test_domain_parallel_conv_transpose3d_multigpu.py
+    torchrun --nproc-per-node 2 tests/hpc_manual/domain_parallel/test_domain_parallel_conv_transpose3d_multigpu.py
 
 Verifies that DomainParallelConvTranspose3d produces the same output as a
 single-GPU nn.ConvTranspose3d, covering:

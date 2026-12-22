@@ -20,7 +20,11 @@ from credit.models import load_model
 from credit.preblock import apply_preblocks, build_preblocks
 
 CONFIG_FILE = os.path.join(os.path.dirname(__file__), "tiny_w2.yml")
-# CREDIT_CI_DIR must be defined before running these tests (see also: test_tiny_w2_artifacts_exist)
+# CREDIT_CI_DIR is set by the CI workflow that trains tiny_w2 (see also: test_tiny_w2_artifacts_exist).
+# Run by hand without it (e.g. `pytest tests/`), skip instead of failing at import; inside GitHub Actions
+# a missing value is a broken workflow and must fail, not skip.
+if "CREDIT_CI_DIR" not in os.environ and not os.environ.get("GITHUB_ACTIONS"):
+    pytest.skip("needs CREDIT_CI_DIR from the tiny_w2 training run", allow_module_level=True)
 CREDIT_CI_DIR = os.environ["CREDIT_CI_DIR"]
 CHECKPOINT_FILE = os.path.join(CREDIT_CI_DIR, "tiny_w2/checkpoint.pt")
 TRAINING_LOG_FILE = os.path.join(CREDIT_CI_DIR, "tiny_w2/training_log.csv")

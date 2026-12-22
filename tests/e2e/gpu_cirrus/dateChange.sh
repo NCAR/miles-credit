@@ -4,7 +4,7 @@
 #
 # Run it when the forecast runs (it changes no files), so the init time follows the clock
 # rather than whatever was committed:
-#   INIT_TIME=$(bash tests/CI_CIRRUS/dateChange.sh)
+#   INIT_TIME=$(bash tests/e2e/gpu_cirrus/dateChange.sh)
 #
 # credit realtime builds the GFS init from the GDAS atm/sfc f000 files on NOMADS
 # (credit/nwp.py: _build_file_path), which are posted several hours after the cycle time, so

@@ -2,7 +2,7 @@
 # CREDIT CIRRUS CI config (gen2) — realtime GFS-initialized forecast from the gen1 wxformer 1h checkpoint.
 #
 # Based on config/gen_2/examples/wxformer_sdl.yml, with every input taken from the gen1 CI config
-# tests/CI_CIRRUS/model_predict_CI.yml (files under /glade/campaign/cisl/vast/pearse), so the gen2 CI
+# model_predict_CI.yml (since removed; files under /glade/campaign/cisl/vast/pearse), so the gen2 CI
 # reproduces the gen1 CI run:
 #   checkpoint   save_loc
 #   prognostic   GFS init zarr written to /output by `credit realtime` (gen1: credit_gfs_init)
@@ -19,8 +19,8 @@
 #   - a deterministic loss instead of ring-crps (no ensemble)
 #
 # Used by tests/CI_CIRRUS/ci-cirrus_v2.yml:
-#   credit check    -c tests/CI_CIRRUS/wxformer_sdl_CI.yml
-#   credit realtime -c tests/CI_CIRRUS/wxformer_sdl_CI.yml --init-time YYYY-MM-DDTHH --steps N --save-dir DIR
+#   credit check    -c tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml
+#   credit realtime -c tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml --init-time YYYY-MM-DDTHH --steps N --save-dir DIR
 # --------------------------------------------------------------------------------------------------------------------- #
 
 # ---- Checkpoint directory (gen1 save_loc; holds checkpoint.pt) ---- #

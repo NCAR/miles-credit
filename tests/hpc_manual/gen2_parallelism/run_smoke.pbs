@@ -8,11 +8,11 @@
 #PBS -k eod
 #
 # Manual HPC smoke test for the V2 (gen2) parallelism matrix.
-# NOT run by GitHub CI (lives under tests/manual/). Requires a multi-GPU
+# NOT run by GitHub CI (lives under tests/hpc_manual/). Requires a multi-GPU
 # Derecho node and the credit-main-derecho conda env.
 #
 # Submit from a Casper or Derecho login node:
-#   qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/manual/gen2_parallelism/run_smoke.pbs
+#   qsub -A ${PBS_ACCOUNT:?set PBS_ACCOUNT} tests/hpc_manual/gen2_parallelism/run_smoke.pbs
 #
 # Each config trains 1 epoch / 5 batches with a tiny model. We launch each
 # parallelism mode with torchrun, choosing nproc-per-node so every parallel
@@ -41,7 +41,7 @@ export NCCL_SOCKET_IFNAME=lo
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 export MPICH_GPU_MANAGED_MEMORY_SUPPORT_ENABLED=1
 
-CFGDIR=tests/manual/gen2_parallelism/configs
+CFGDIR=tests/hpc_manual/gen2_parallelism/configs
 SUMMARY="$LOGDIR/SUMMARY.txt"
 : > "$SUMMARY"
 
@@ -140,7 +140,7 @@ done
 # check_parity.py docstring).
 for pair in "ddp domain --rtol 0.05"; do
   set -- $pair
-  if $PYCHK tests/manual/gen2_parallelism/check_parity.py "$LOGDIR/$1.log" "$LOGDIR/$2.log" "${@:3}"; then
+  if $PYCHK tests/hpc_manual/gen2_parallelism/check_parity.py "$LOGDIR/$1.log" "$LOGDIR/$2.log" "${@:3}"; then
     echo "PASS  parity: $1 ~= $2" | tee -a "$SUMMARY"
   else
     echo "FAIL  parity: $1 != $2 — distributed wiring bug, see check_parity.py" | tee -a "$SUMMARY"
