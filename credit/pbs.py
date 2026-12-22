@@ -356,7 +356,7 @@ def _pbsdsh_launch_block(torchrun, script_path, config_path, num_gpus, logdir_pa
 
     * **One pbsdsh task per node**, each running ``torchrun --nproc-per-node`` to fan out
       to that node's GPUs -- NOT torchrun *under* mpiexec, which double-spawns N^2 ranks
-      and collides on GPUs (see ``tests/manual/gen2_parallelism/run_smoke_2node.pbs``).
+      and collides on GPUs (see ``tests/hpc_manual/gen2_parallelism/run_smoke_2node.pbs``).
       torchrun sets ``LOCAL_RANK``/``RANK``/``WORLD_SIZE``, which ``get_rank_info()`` reads.
     * **Static rendezvous** (``--rdzv-backend=static`` + ``--master-addr``/``--master-port``),
       not elastic c10d: each node's torchrun is spawned independently, so ranks are handed
