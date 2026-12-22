@@ -1,5 +1,6 @@
-# Integration tests (e.g. end-to-end workflows) hosted on github runners
-name: CI GH Hosted
+# End-to-end test on CPU: credit check -> preprocess -> train on the tiny_w2 config (tests/e2e/cpu/),
+# then sanity checks on the trained model.
+name: CI e2e CPU (tiny_w2 preprocess + train)
 
 on:
   pull_request:

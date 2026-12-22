@@ -18,7 +18,7 @@
 #   - mean/std normalization (era5_normalizer) instead of the 1-deg bridgescaler
 #   - a deterministic loss instead of ring-crps (no ensemble)
 #
-# Used by tests/CI_CIRRUS/ci-cirrus_v2.yml:
+# Used by .github/workflows/ci-e2e-gpu-cirrus.yml:
 #   credit check    -c tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml
 #   credit realtime -c tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml --init-time YYYY-MM-DDTHH --steps N --save-dir DIR
 # --------------------------------------------------------------------------------------------------------------------- #

@@ -1,4 +1,4 @@
-"""tests for artifacts produced by ci-gh-hosted.yml using tiny_w2.yml config.
+"""tests for artifacts produced by ci-e2e-cpu.yml using tiny_w2.yml config.
 
 TOL values in tests here were chosen empirically to be relatively lenient
 but still nontrivial, based on values from actual training with this config.

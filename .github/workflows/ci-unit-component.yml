@@ -1,4 +1,6 @@
-name: CI
+# Unit and component tests (tests/unit/, climate/camulator_gen2/tests/) on CPU, plus a core install
+# without optional extras. End-to-end runs live in ci-e2e-cpu.yml and ci-e2e-gpu-cirrus.yml.
+name: CI unit & component
 
 on:
   pull_request:
@@ -61,7 +63,8 @@ jobs:
     #      pip install xesmf
       - name: Run tests
         run: |
-          pytest --cov=credit --cov-branch --cov-report=xml
+          # Same paths as `testpaths` in pyproject.toml; keep the two in sync.
+          pytest --cov=credit --cov-branch --cov-report=xml tests/unit climate/camulator_gen2/tests
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

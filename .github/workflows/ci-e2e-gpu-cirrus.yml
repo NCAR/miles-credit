@@ -1,4 +1,6 @@
-name: CI CIRRUS
+# End-to-end test on GPU: a realtime GFS-initialized forecast (tests/e2e/gpu_cirrus/) on the self-hosted
+# NCAR CIRRUS runner. The container image is built from .github/docker/cirrus/Dockerfile.
+name: CI e2e GPU CIRRUS (realtime forecast)
 
 on: pull_request
 
