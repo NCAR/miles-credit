@@ -1,5 +1,5 @@
 """
-tests/test_dataset_basedataset.py
+tests/unit/test_dataset_basedataset.py
 -------------------------------
 Unit tests for the BaseDataset class in credit.datasets.gen_2.base_dataset.py.
 

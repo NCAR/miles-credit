@@ -18,7 +18,8 @@ from credit.models.wxformer.cubed_wxformer import (
     CubedWXFormer,
 )
 from credit.models.wxformer.halo import HaloExchange
-from tests.test_cube_sphere_seam import _grid, _scrip_path
+from tests.unit.test_cube_sphere_seam import _grid, _scrip_path
+from tests import REPO_ROOT
 
 
 def _write_full_cube_index(tmp_path, edge):
@@ -193,7 +194,7 @@ def test_ne120_full_ghost_halo_map_uses_only_owned_cells():
     static_dir = Path(
         os.environ.get(
             "MESACLIP_STATIC",
-            Path(__file__).resolve().parents[2] / "credit-mesaclip" / "mesaclip" / "static",
+            REPO_ROOT.parent / "credit-mesaclip" / "mesaclip" / "static",
         )
     )
     se_index_path = static_dir / "se_index_ne120.npy"

@@ -13,8 +13,9 @@ import yaml
 
 import credit.cli as cli
 from credit.config_paths import resolve_config_paths
+from tests import REPO_ROOT
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = str(REPO_ROOT)
 
 # Every path is relative. epochs / num_epoch = 2, so `credit submit` chains two training jobs.
 # Deliberately incomplete: the train_gen2 and rollout_gen2 tests rely on validation errors to stop early.

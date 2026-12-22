@@ -4,6 +4,7 @@ import pytest
 import yaml
 
 from credit.pbs import _pbs_account, launch_script, launch_script_mpi, launch_script_torchrun
+from tests import REPO_ROOT
 
 
 @pytest.mark.parametrize(
@@ -101,9 +102,8 @@ def test_shipped_configs_do_not_hard_code_an_account():
     A hard-coded project silently outranks the user's $PBS_ACCOUNT / $SLURM_ACCOUNT and charges
     someone else's allocation. Ship it commented out, e.g. ``# project: YOUR_ACCOUNT``.
     """
-    from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "config"
+    root = REPO_ROOT / "config"
     offenders = []
     for path in sorted(root.rglob("*.y*ml")):
         try:

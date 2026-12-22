@@ -1,5 +1,5 @@
 """
-tests/test_hrrr_download.py
+tests/unit/test_hrrr_download.py
 ------------------
 Unit tests for credit/datasets/gen_2/hrrr_download.py.
 

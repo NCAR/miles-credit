@@ -1,12 +1,11 @@
-import os
-
 import numpy as np
 import xarray as xr
 
 from credit.verification.ensemble import binned_spread_skill, crps, rank_histogram, rank_histogram_apply, spread_error
+from tests import REPO_ROOT, TESTS_DIR
 
-TEST_FILE_DIR = "/".join(os.path.abspath(__file__).split("/")[:-1])
-CONFIG_FILE_DIR = os.path.join("/".join(os.path.abspath(__file__).split("/")[:-2]), "config")
+TEST_FILE_DIR = str(TESTS_DIR)
+CONFIG_FILE_DIR = str(REPO_ROOT / "config")
 
 # ---------------------------------------------------------------------------
 # Shared helpers

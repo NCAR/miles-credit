@@ -41,6 +41,7 @@ from credit.cli import (
     _build_parser,
     main,
 )
+from tests import REPO_ROOT
 
 
 # ---------------------------------------------------------------------------
@@ -2024,9 +2025,8 @@ class TestCondaEnvShared:
 
     def test_no_duplicate_inline_lookup(self):
         """The awk lookup must live only in credit/conda_env.py."""
-        import pathlib
 
-        root = pathlib.Path(__file__).resolve().parents[1] / "credit"
+        root = REPO_ROOT / "credit"
         offenders = [
             path.relative_to(root).as_posix()
             for path in root.rglob("*.py")

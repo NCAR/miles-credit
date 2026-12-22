@@ -31,9 +31,10 @@ from credit.preblock.log import LogTransform
 from credit.preblock.sqrt import SqrtTransform
 from credit.skebs import BackscatterFCNN
 from credit.parser import credit_main_parser
+from tests import REPO_ROOT
 
 
-CONFIG_FILE_DIR = os.path.join("/".join(os.path.abspath(__file__).split("/")[:-2]), "config")
+CONFIG_FILE_DIR = str(REPO_ROOT / "config")
 
 
 def test_SKEBS_backscatter():

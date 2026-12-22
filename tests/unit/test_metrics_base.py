@@ -25,7 +25,7 @@ from credit.metrics.anomaly import (
 )
 
 # ---------------------------------------------------------------------------
-# Fixtures (adapted from tests/test_losses_base.py)
+# Fixtures (adapted from tests/unit/test_losses_base.py)
 # ---------------------------------------------------------------------------
 
 VAR_T = "ERA5/prognostic/3d/T"

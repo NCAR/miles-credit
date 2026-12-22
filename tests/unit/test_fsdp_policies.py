@@ -2,7 +2,7 @@
 FSDP policy comparison test: hard-coded vs auto-detect for legacy models.
 
 Run with:
-  torchrun --nproc_per_node=2 tests/test_fsdp_policies.py
+  torchrun --nproc_per_node=2 tests/unit/test_fsdp_policies.py
 
 Tests crossformer, wxformer, fuxi, swin with both the current hard-coded
 wrap policy and the generic auto-detect path, then reports discovered layer sets
@@ -23,8 +23,9 @@ from torch.distributed.fsdp.wrap import (
     transformer_auto_wrap_policy,
     size_based_auto_wrap_policy,
 )
+from tests import REPO_ROOT
 
-_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_root = str(REPO_ROOT)
 sys.path.insert(0, _root)
 
 B, C_IN, C_OUT, H, W = 1, 20, 18, 32, 64

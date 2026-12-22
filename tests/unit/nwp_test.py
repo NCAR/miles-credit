@@ -2,10 +2,11 @@ from credit.nwp import build_GFS_init
 import xarray as xr
 import numpy as np
 import pandas as pd
-from os.path import dirname, abspath, join
+from os.path import join
 from os import makedirs
 from shutil import rmtree
 import pytest
+from tests import TESTS_DIR
 
 
 def generate_synthetic_gfs_data(date):
@@ -572,7 +573,7 @@ def generate_synthetic_gfs_data(date):
         ),  # noqa
     }
     gfs_syn_atm = xr.Dataset(data_vars=data_vars_atm, coords=coords, attrs=gfs_attrs)
-    base_path = dirname(abspath(__file__))
+    base_path = str(TESTS_DIR)
     dir_path = date.strftime("gdas.%Y%m%d/%H/atmos/")
     gfs_path = join(base_path, "data", dir_path)
     makedirs(gfs_path, exist_ok=True)

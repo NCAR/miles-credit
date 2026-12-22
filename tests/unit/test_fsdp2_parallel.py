@@ -10,6 +10,7 @@ These tests cover:
 import pytest
 import torch
 from unittest.mock import MagicMock
+from tests import REPO_ROOT
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +458,7 @@ class TestFsdp2Helpers:
             dist.destroy_process_group()
             """
         )
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo_root = str(REPO_ROOT)
         env = dict(os.environ, PYTHONPATH=repo_root + os.pathsep + os.environ.get("PYTHONPATH", ""))
         result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
         assert result.returncode == 0, result.stderr[-2000:]

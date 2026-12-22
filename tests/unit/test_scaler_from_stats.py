@@ -19,8 +19,9 @@ from bridgescaler import load_scaler_dict
 from credit.applications.preprocess import write_scalers_from_stats
 from credit.preblock import build_preblocks
 from credit.preblock.scaler import BridgeScalerTransform, scaler_dict_from_stats
+from tests import REPO_ROOT
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = str(REPO_ROOT)
 
 SRC = "CESM"
 FILE_LEVELS = [100.0, 200.0, 300.0, 400.0]  # levels in the statistics files

@@ -1,5 +1,5 @@
 """
-tests/test_hrrr.py
+tests/unit/test_hrrr.py
 ------------------
 Unit tests for credit/datasets/gen_2/hrrr.py covering path helpers, .idx parsers,
 and product-specific entry-map functions.

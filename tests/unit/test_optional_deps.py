@@ -8,11 +8,10 @@ modules blocked in ``sys.modules``, so it passes or fails the same whether or no
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
+from tests import REPO_ROOT
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _BLOCK_OPTIONAL = textwrap.dedent(
     """

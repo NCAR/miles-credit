@@ -1,14 +1,13 @@
-import os
-
 import torch
 
 import credit.domain_parallel.manager as domain_manager_mod
 from credit.losses.gen_1.kcrps import KCRPSLoss
 from credit.losses.gen_1.covariance import CovarianceWeightedMSELoss
 from credit.losses.gen_1.weighted_loss import VariableTotalLoss2D
+from tests import REPO_ROOT, TESTS_DIR
 
-TEST_FILE_DIR = "/".join(os.path.abspath(__file__).split("/")[:-1])
-CONFIG_FILE_DIR = os.path.join("/".join(os.path.abspath(__file__).split("/")[:-2]), "config")
+TEST_FILE_DIR = str(TESTS_DIR)
+CONFIG_FILE_DIR = str(REPO_ROOT / "config")
 
 
 def test_KCRPS():

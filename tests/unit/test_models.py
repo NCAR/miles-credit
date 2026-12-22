@@ -13,11 +13,10 @@ from credit.models.fuxi import Fuxi
 from credit.models.swin import SwinTransformerV2Cr, _as_pad_pair
 from credit.distributed import ignore_static_attn_mask_buffers
 from credit.parser import credit_main_parser
+from tests import REPO_ROOT, TESTS_DIR
 
-TEST_FILE_DIR = "/".join(os.path.abspath(__file__).split("/")[:-1])
-CONFIG_FILE_DIR = os.path.join(
-    "/".join(os.path.abspath(__file__).split("/")[:-2]), "config/gen_1/applications/other_models/"
-)
+TEST_FILE_DIR = str(TESTS_DIR)
+CONFIG_FILE_DIR = os.path.join(str(REPO_ROOT), "config/gen_1/applications/other_models/")
 
 
 def test_unet_moved_to_credit_zoo():

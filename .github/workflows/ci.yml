@@ -98,4 +98,4 @@ jobs:
           python -c "from credit.models.camulator import Camulator; from credit.models.fuxi import Fuxi; from credit.models.crossformer import CrossFormer"
       - name: Run optional-dependency tests
         run: |
-          pytest tests/test_optional_deps.py
+          pytest tests/unit/test_optional_deps.py

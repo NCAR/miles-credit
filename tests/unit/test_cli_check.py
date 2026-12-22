@@ -10,12 +10,12 @@ The exception is the final section, which checks the shipped example YAMLs.
 import argparse
 import copy
 import json
-from pathlib import Path
 
 import pytest
 import yaml
 
 from credit.cli import _Report, _check, _run_checks
+from tests import REPO_ROOT
 
 
 # ---------------------------------------------------------------------------
@@ -1342,7 +1342,7 @@ def test_padding_pole_flip_auto_needs_input_scaler(conf):
 # Shipped example configs
 # ===========================================================================
 
-_EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "config" / "gen_2" / "examples"
+_EXAMPLES_DIR = REPO_ROOT / "config" / "gen_2" / "examples"
 
 
 @pytest.mark.parametrize(

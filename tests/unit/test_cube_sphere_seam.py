@@ -35,6 +35,7 @@ import torch
 
 from credit.models.wxformer.cubed_wxformer import NFACE
 from credit.models.wxformer.halo import HaloExchange
+from tests import REPO_ROOT
 
 CROP = 11
 SCRIP_FILES = {
@@ -48,7 +49,7 @@ def _static_dir():
     return Path(
         os.environ.get(
             "MESACLIP_STATIC",
-            Path(__file__).resolve().parents[2] / "credit-mesaclip" / "mesaclip" / "static",
+            REPO_ROOT.parent / "credit-mesaclip" / "mesaclip" / "static",
         )
     )
 

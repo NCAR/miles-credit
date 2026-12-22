@@ -1,5 +1,5 @@
 """
-tests/test_tisr.py
+tests/unit/test_tisr.py
 ------------
 Unit tests for the TISRDataset class in credit.datasets.gen_2.tisr.py.
 

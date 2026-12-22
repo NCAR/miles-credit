@@ -4,6 +4,7 @@ import yaml
 from pathlib import Path
 
 from credit.datasets.gen_1.downscaling_dataset import DownscalingDataset
+from tests import DATA_DIR, REPO_ROOT
 
 
 @pytest.fixture
@@ -14,8 +15,8 @@ def config():
     root, so they are resolved to absolute paths here. This lets the tests run
     regardless of the directory pytest is invoked from.
     """
-    repo_root = Path(__file__).resolve().parent.parent
-    config_path = Path(__file__).parent / "data" / "downscaling" / "dataset.yml"
+    repo_root = REPO_ROOT
+    config_path = DATA_DIR / "downscaling" / "dataset.yml"
     with open(config_path) as f:
         conf = yaml.safe_load(f)
 

@@ -35,6 +35,7 @@ from credit.parallel.tensor_parallel import (
     apply_native_tensor_parallel,
     supports_native_tp,
 )
+from tests import REPO_ROOT
 
 
 TINY_TRANSFORMER_KW = dict(local_window_size=4, global_window_size=2, depth=2, dim_head=4)
@@ -373,7 +374,7 @@ class TestApplyNativeTensorParallel:
             apply_native_tensor_parallel(nn.Linear(4, 4), _fake_tp_mesh(2))
 
 
-_REPO_ROOT = str(__import__("pathlib").Path(__file__).resolve().parents[1])
+_REPO_ROOT = str(REPO_ROOT)
 
 
 def _gloo_tp_worker(rank, world, port, result_q, partial_sn=False):
