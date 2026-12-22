@@ -23,6 +23,7 @@ from credit.preblock.scaler import (
     move_scaler_dict_to_cpu,
     physical_stats_path,
 )
+from credit.config import ConfigError, load_config
 from credit.run_config import sync_run_config
 from credit.seed import seed_everything
 from credit.trainers.utils import cycle, effective_mode, load_dataloader, load_dataset
@@ -231,9 +232,8 @@ Examples:
     )
     args = parser.parse_args()
     try:
-        with open(args.model_config) as config_file:
-            conf = yaml.safe_load(config_file)
-    except (OSError, yaml.YAMLError) as exc:
+        conf = load_config(args.model_config)
+    except (OSError, yaml.YAMLError, ConfigError) as exc:
         print(f"ERROR: failed to load config file '{args.model_config}': {exc}", file=sys.stderr)
         sys.exit(1)
     local_rank, world_rank, world_size = get_rank_info(effective_mode(conf))

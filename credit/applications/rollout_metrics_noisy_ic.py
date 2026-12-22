@@ -2,7 +2,6 @@
 # System
 import os
 import sys
-import yaml
 import torch
 import logging
 import warnings
@@ -42,6 +41,7 @@ from credit.ensemble.spherical import SphericalNoise
 from credit.ensemble.gaussian import GaussianNoise
 from credit.ensemble.temporal import TemporalNoise
 from credit.ensemble.color import ColorNoise
+from credit.config import load_config
 
 
 logger = logging.getLogger(__name__)
@@ -691,8 +691,7 @@ if __name__ == "__main__":
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     conf = credit_main_parser(conf, parse_training=False, parse_predict=True, print_summary=False)
     predict_data_check(conf, print_summary=False)

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 import numpy as np
 import torch
 
+from credit.config import load_config
 from credit.losses.gen_1.weighted_loss import latitude_weights
 from credit.parallel.domain import shard_lat_weights
 
@@ -319,7 +320,6 @@ if __name__ == "__main__":
     import logging
 
     import xarray as xr
-    import yaml
 
     from credit.parser import credit_main_parser
 
@@ -330,8 +330,7 @@ if __name__ == "__main__":
     logger = logging.getLogger(__name__)
 
     # Open an example config
-    with open("../../../config/example-v2026.1.0.yml") as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config("../../../config/example-v2026.1.0.yml")
 
     conf = credit_main_parser(conf, parse_training=True, parse_predict=False, print_summary=False)
 

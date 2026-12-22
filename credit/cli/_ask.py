@@ -4,6 +4,8 @@ import logging
 import os
 import sys
 
+from credit.config import load_config
+
 from ._common import (
     _dispatch_tool,
     _is_ncar_system,
@@ -183,7 +185,6 @@ _AGENT_TOOL_DEFS = [
 def _collect_run_context(args) -> str:
     """Gather config, training log, and recent PBS output for context injection."""
     import glob as _glob
-    import yaml
 
     parts = []
 
@@ -198,8 +199,7 @@ def _collect_run_context(args) -> str:
         try:
             import pandas as pd
 
-            with open(args.config) as f:
-                conf = yaml.safe_load(f)
+            conf = load_config(args.config)
             save_loc = conf.get("save_loc", "")
             log_path = os.path.join(save_loc, "training_log.csv")
             if os.path.exists(log_path):

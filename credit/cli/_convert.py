@@ -5,6 +5,8 @@ import os
 import sys
 import yaml
 
+from credit.config import load_config
+
 from ._common import _DEFAULT_LEVELS_16, _prompt, _prompt_bool, _repo_root
 
 
@@ -156,8 +158,7 @@ def _write_reload_config(config_path: str) -> str:
 
     Returns the path to the written reload config.
     """
-    with open(config_path) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(config_path)
 
     trainer = conf.setdefault("trainer", {})
     trainer["load_weights"] = True
@@ -191,8 +192,7 @@ def _convert(args: argparse.Namespace) -> None:
         prompt_bool = _prompt_bool
         prompt = _prompt
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
 
     trainer_type = conf.get("trainer", {}).get("type", "unknown")
 

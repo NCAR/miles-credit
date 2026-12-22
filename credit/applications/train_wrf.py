@@ -1,6 +1,5 @@
 import os
 import sys
-import yaml
 import copy
 import optuna
 import logging
@@ -36,6 +35,7 @@ from credit.models.checkpoint import (
     TorchFSDPCheckpointIO,
     load_state_dict_error_handler,
 )
+from credit.config import load_config
 
 
 warnings.filterwarnings("ignore")
@@ -592,8 +592,7 @@ def primary_main():
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     # ======================================================== #
     # handling config args

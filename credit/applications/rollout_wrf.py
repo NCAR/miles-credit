@@ -1,7 +1,6 @@
 import os
 import gc
 import sys
-import yaml
 import logging
 import warnings
 from glob import glob
@@ -42,6 +41,7 @@ from credit.distributed import distributed_model_wrapper, setup
 from credit.models.checkpoint import load_model_state, load_state_dict_error_handler
 from credit.parser import credit_main_parser
 from credit.output import load_metadata, make_xarray, save_netcdf_clean
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore")
@@ -486,8 +486,7 @@ def main():
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     # ======================================================== #
     # handling config args

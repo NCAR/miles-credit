@@ -4,8 +4,7 @@ import logging
 import os
 import sys
 
-import yaml
-
+from credit.config import load_config
 from credit.datasets.gen_2.channel_utils import resolve_num_levels
 
 logger = logging.getLogger(__name__)
@@ -116,8 +115,7 @@ def _plot(args) -> None:
 
     import torch
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
 
     save_loc = os.path.expandvars(conf.get("save_loc", "."))
     ckpt_path = args.checkpoint or os.path.join(save_loc, "checkpoint.pt")

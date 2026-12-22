@@ -1,3 +1,4 @@
+from credit.config import load_config
 from credit.ocean.samudra_constants import PROG_VARS_MAP, BOUND_VARS_MAP, TensorMap
 from credit.ocean.samudra_data import validate_data, extract_wet_mask
 import xarray as xr
@@ -892,11 +893,9 @@ class Predict_Ocean_Batcher(Ocean_MultiStep_Batcher):
 
 
 if __name__ == "__main__":
-    import yaml
     import pandas as pd
 
-    with open("/glade/derecho/scratch/schreck/samudra/mom.yml", "r") as f:
-        conf = yaml.safe_load(f)
+    conf = load_config("/glade/derecho/scratch/schreck/samudra/mom.yml")
 
     # Construct full paths
     # data_path = conf["data"]["data_path"]

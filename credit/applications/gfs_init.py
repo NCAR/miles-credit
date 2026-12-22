@@ -1,4 +1,5 @@
 from credit.nwp import build_GFS_init
+from credit.config import load_config
 import yaml
 import argparse
 import xarray as xr
@@ -14,8 +15,7 @@ def main():
     parser.add_argument("-c", "--config", help="Path to config file")
     parser.add_argument("-p", "--proc", default=1, type=int, help="Number of processors.")
     args = parser.parse_args()
-    with open(args.config) as config_file:
-        config = yaml.safe_load(config_file)
+    config = load_config(args.config)
     n_procs = args.proc
     initial_condition_path = str(expandvars(config["predict"]["initial_condition_path"]))
     os.makedirs(initial_condition_path, exist_ok=True)

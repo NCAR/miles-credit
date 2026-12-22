@@ -9,8 +9,7 @@ import shlex
 import sys
 import textwrap
 
-import yaml
-
+from credit.config import load_config
 from credit.pbs import DERECHO_MPICH_GTL_FIX, PBSDSH_DERECHO_MODULES, _pbsdsh_launch_block
 
 from ._common import (
@@ -80,8 +79,7 @@ def _realtime(args: argparse.Namespace) -> None:
 
 def _load_pbs_config(config_path: str) -> dict:
     """Return the ``pbs:`` section from a YAML config file."""
-    with open(config_path) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(config_path)
 
     pbs = conf.get("pbs") or {}
     if not pbs:
@@ -189,8 +187,7 @@ def _auto_mem_request(args: argparse.Namespace, r: argparse.Namespace) -> str | 
     if mode not in ("train", "preprocess"):
         return None
     try:
-        with open(args.config) as f:
-            conf = yaml.safe_load(f) or {}
+        conf = load_config(args.config)
     except Exception:  # noqa: BLE001 — an unreadable config is reported elsewhere
         return None
     # Preprocess only fits scalers on the training data, so it has no validation loader.
@@ -217,8 +214,7 @@ def _auto_mem_request(args: argparse.Namespace, r: argparse.Namespace) -> str | 
 
 def _load_slurm_config(config_path: str) -> dict:
     """Return the ``slurm:`` section from a YAML config, falling back to ``pbs:``."""
-    with open(config_path) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(config_path)
 
     slurm = conf.get("slurm") or conf.get("pbs") or {}
     if not slurm:
@@ -871,8 +867,7 @@ def _compute_chain(args: argparse.Namespace) -> int:
     if args.chain is not None:
         return args.chain
     try:
-        with open(args.config) as f:
-            conf = yaml.safe_load(f)
+        conf = load_config(args.config)
         trainer = conf.get("trainer", {})
         epochs = int(trainer["epochs"])
         num_epoch = int(trainer["num_epoch"])
@@ -896,8 +891,7 @@ def _print_job_plan(args: argparse.Namespace, n_jobs: int) -> None:
     from credit.trainers.preflight import estimate_dataloader_memory_gib
 
     try:
-        with open(args.config) as f:
-            conf = yaml.safe_load(f)
+        conf = load_config(args.config)
     except Exception:
         conf = {}
 
@@ -1121,8 +1115,7 @@ def _do_submit_preprocess(args: argparse.Namespace) -> None:
 
     args = ctx["resolve"](args, sched_cfg)
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
     save_loc = os.path.expandvars(conf.get("save_loc", "."))
     config_abs = os.path.abspath(args.config)
 
@@ -1176,8 +1169,7 @@ def _do_submit_realtime(args: argparse.Namespace) -> None:
 
     args = ctx["resolve"](args, sched_cfg)
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
     save_loc = os.path.expandvars(conf.get("save_loc", "."))
     config_abs = os.path.abspath(args.config)
 
@@ -1242,8 +1234,7 @@ def _submit(args: argparse.Namespace) -> None:
     args = ctx["resolve"](args, sched_cfg)
     build = ctx["build_train"]
     submit = ctx["submit"]
-    with open(args.config) as f:
-        _full_conf = yaml.safe_load(f)
+    _full_conf = load_config(args.config)
     save_loc = os.path.expandvars(_full_conf.get("save_loc", "."))
     n_jobs = _compute_chain(args)
 
@@ -1452,8 +1443,7 @@ def _do_submit_rollout(args: argparse.Namespace) -> None:
 
     conf = {}
     try:
-        with open(args.config) as f:
-            conf = yaml.safe_load(f)
+        conf = load_config(args.config)
 
         if "inference" in conf:
             inf_conf = conf["inference"]

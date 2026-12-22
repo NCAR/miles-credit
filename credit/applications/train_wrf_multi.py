@@ -1,6 +1,5 @@
 import os
 import sys
-import yaml
 import copy
 import optuna
 import logging
@@ -31,6 +30,7 @@ from credit.pbs import launch_script, launch_script_mpi
 from credit.run_config import sync_run_config
 from credit.models import load_model
 from credit.models.checkpoint import FSDPOptimizerWrapper, TorchFSDPCheckpointIO
+from credit.config import load_config
 
 
 warnings.filterwarnings("ignore")
@@ -587,8 +587,7 @@ def primary_main():
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     # ======================================================== #
     # handling config args

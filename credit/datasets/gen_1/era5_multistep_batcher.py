@@ -26,6 +26,7 @@ from credit.data import (
     ensure_numpy_datetime,
 )
 from credit.datasets.gen_1.era5_multistep import worker
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 
@@ -1305,7 +1306,6 @@ if __name__ == "__main__":
     import logging
 
     import torch
-    import yaml
     from torch.utils.data import DataLoader
 
     from credit.datasets import set_globals, setup_data_loading
@@ -1319,8 +1319,7 @@ if __name__ == "__main__":
     )
     logger = logging.getLogger(__name__)  # Create a logger with the module name
 
-    with open("/glade/derecho/scratch/schreck/repos/miles-credit/production/multistep/wxformer_6h/model.yml") as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config("/glade/derecho/scratch/schreck/repos/miles-credit/production/multistep/wxformer_6h/model.yml")
 
     conf = credit_main_parser(conf, parse_training=True, parse_predict=False, print_summary=False)
     training_data_check(conf, print_summary=False)

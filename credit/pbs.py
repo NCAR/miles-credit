@@ -1,11 +1,11 @@
 import re
 import os
-import yaml
 import shutil
 import logging
 import subprocess
 
 from credit.conda_env import torchrun_path
+from credit.config import load_config
 from credit.run_config import sync_run_config
 
 logger = logging.getLogger(__name__)
@@ -48,8 +48,7 @@ def launch_script(config_file, script_path, launch=True, backend="nccl"):
     """
 
     # Load the configuration file
-    with open(config_file, "r") as file:
-        config = yaml.safe_load(file)
+    config = load_config(config_file)
 
     # Extract PBS options from the config
     pbs_options = config["pbs"]
@@ -110,8 +109,7 @@ def launch_script_mpi(config_file, script_path, launch=True, backend="nccl"):
         backend (str, optional): Backend to be used for distributed training (e.g., 'nccl'). Defaults to 'nccl'.
     """
 
-    with open(config_file) as cf:
-        config = yaml.load(cf, Loader=yaml.FullLoader)
+    config = load_config(config_file)
 
     # Extract PBS options from the config
     pbs_options = config.get("pbs", {})
@@ -221,8 +219,7 @@ def launch_script_torchrun(config_file, script_path, launch=True, backend="nccl"
         launch (bool): If True, submit with qsub. Defaults to True.
         backend (str): torch.distributed backend. Defaults to 'nccl'.
     """
-    with open(config_file) as cf:
-        config = yaml.load(cf, Loader=yaml.FullLoader)
+    config = load_config(config_file)
 
     pbs_options = config.get("pbs", {})
     user = os.environ.get("USER")
@@ -554,8 +551,7 @@ def launch_script_pbsdsh(config_file, script_path, launch=True, backend="nccl"):
         backend (str): torch.distributed backend. Unused directly (NCCL is assumed) but kept
             for signature parity with the other launch_script_* functions.
     """
-    with open(config_file) as cf:
-        config = yaml.load(cf, Loader=yaml.FullLoader)
+    config = load_config(config_file)
 
     pbs_options = config.get("pbs", {})
     save_loc = os.path.expandvars(config["save_loc"])

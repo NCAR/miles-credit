@@ -39,7 +39,6 @@ from argparse import ArgumentParser
 import pandas as pd
 import torch
 import torch.distributed as dist
-import yaml
 from torch.utils.data import DataLoader
 
 from credit.datasets.gen_2.multi_source import MultiSourceDataset
@@ -61,6 +60,7 @@ from credit.trainers.rollout_utils import (
 )
 from credit.trainers.utils import cleanup
 from credit.samplers import MultiStepBatchSamplerSubset
+from credit.config import load_config
 
 logger = logging.getLogger("rollout_gen2")
 warnings.filterwarnings("ignore")
@@ -127,8 +127,7 @@ Examples:
 
     # ── Load config ──────────────────────────────────────────────────────────
     try:
-        with open(args.model_config) as f:
-            conf = yaml.load(f, Loader=yaml.FullLoader)
+        conf = load_config(args.model_config)
     except Exception as exc:
         print(f"ERROR: failed to load config file '{args.model_config}': {exc}", file=sys.stderr)
         sys.exit(1)
