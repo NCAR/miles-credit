@@ -28,6 +28,7 @@ from typing import Any, NamedTuple
 
 import pandas as pd
 
+from credit.config import load_config
 from credit.datasets.gen_2.gefs import (
     _GEFS_BUCKET,
     GEFSDataset,
@@ -126,8 +127,6 @@ def download_gefs(data_config: dict[str, Any], num_workers: int = 4, overwrite: 
 if __name__ == "__main__":
     import argparse
 
-    import yaml
-
     parser = argparse.ArgumentParser(description="Download GEFS cube-sphere initialization NetCDF files.")
     parser.add_argument("-c", "--config", required=True, help="Path to YAML config file.")
     parser.add_argument("--source-name", default=None, help="Name of the GEFS source in the data config.")
@@ -135,8 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
-    with open(args.config) as config_file:
-        config = yaml.safe_load(config_file)
+    config = load_config(args.config)
     if args.source_name is not None:
         config["data"] = make_single_source_subconfig(config["data"], args.source_name)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")

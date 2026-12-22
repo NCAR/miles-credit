@@ -1,6 +1,5 @@
 import os
 import sys
-import yaml
 import logging
 import warnings
 
@@ -18,6 +17,7 @@ import torch
 # ---------- #
 # credit
 
+from credit.config import load_config
 from credit.datasets.gen_1.load_dataset_and_dataloader import load_dataset, load_dataloader
 from credit.distributed import distributed_model_wrapper, get_rank_info, select_device, setup
 from credit.models import load_model
@@ -242,8 +242,7 @@ if __name__ == "__main__":
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     # handling config args
     conf = credit_main_parser(conf, parse_training=False, parse_predict=True, print_summary=False)

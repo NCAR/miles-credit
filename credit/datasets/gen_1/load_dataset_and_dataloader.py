@@ -17,6 +17,7 @@ from credit.datasets import setup_data_loading
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from credit.transforms import load_transforms
+from credit.config import load_config
 import numpy as np
 import logging
 import torch
@@ -564,7 +565,6 @@ def load_dataloader(conf, dataset, rank=0, world_size=1, is_train=True):
 
 if __name__ == "__main__":
     import time
-    import yaml
     from credit.parser import credit_main_parser, training_data_check
 
     if len(sys.argv) != 2:
@@ -580,8 +580,7 @@ if __name__ == "__main__":
     )
     logger = logging.getLogger(__name__)
 
-    with open("../../config/example-v2026.1.0.yml") as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config("../../config/example-v2026.1.0.yml")
 
     conf = credit_main_parser(conf, parse_training=True, parse_predict=False, print_summary=False)
     training_data_check(conf, print_summary=False)

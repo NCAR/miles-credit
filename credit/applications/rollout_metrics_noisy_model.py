@@ -19,7 +19,6 @@ import pandas as pd
 # ---------- #
 import torch
 import xarray as xr
-import yaml
 
 # ---------- #
 # credit
@@ -40,6 +39,7 @@ from credit.postblock.gen1 import GlobalEnergyFixer, GlobalMassFixer, GlobalWate
 from credit.seed import seed_everything
 from credit.transforms import Normalize_ERA5_and_Forcing, load_transforms
 from credit.ensemble.crps import calculate_crps_per_channel
+from credit.config import load_config
 from echo.src.base_objective import BaseObjective
 import optuna
 
@@ -725,8 +725,7 @@ if __name__ == "__main__":
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     conf = credit_main_parser(conf, parse_training=False, parse_predict=True, print_summary=False)
     predict_data_check(conf, print_summary=False)

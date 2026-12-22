@@ -17,8 +17,8 @@ import warnings
 from argparse import ArgumentParser
 
 import torch
-import yaml
 
+from credit.config import ConfigError, load_config
 from credit.config_paths import resolve_config_paths
 from credit.distributed import distributed_model_wrapper_gen2, get_rank_info, select_device, setup
 from credit.losses import effective_loss_name, is_crps_loss
@@ -80,9 +80,8 @@ def main_cli():
     backend = args.backend
 
     try:
-        with open(config) as cf:
-            conf = yaml.load(cf, Loader=yaml.FullLoader)
-    except OSError as exc:
+        conf = load_config(config)
+    except (OSError, ConfigError) as exc:
         print(f"ERROR: failed to load config file '{config}': {exc}", file=sys.stderr)
         sys.exit(1)
     # Relative paths in the config resolve against its directory, not the cwd.

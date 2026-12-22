@@ -5,6 +5,7 @@ import os
 import sys
 import yaml
 
+from credit.config import load_config
 from credit.config_paths import resolve_config_paths, resolve_path
 
 from ._common import _DEFAULT_LEVELS_16, _prompt, _prompt_bool, _repo_root
@@ -156,8 +157,7 @@ def _write_job_config(config_path: str, filename: str, reload: bool = False) -> 
     Relative paths are made absolute first, since the copy does not live next to the original.
     With *reload*, the trainer fields required for a clean resume are also set.
     """
-    with open(config_path) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(config_path)
     resolve_config_paths(conf, config_path)
 
     if reload:
@@ -195,8 +195,7 @@ def _convert(args: argparse.Namespace) -> None:
         prompt_bool = _prompt_bool
         prompt = _prompt
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
 
     trainer_type = conf.get("trainer", {}).get("type", "unknown")
 

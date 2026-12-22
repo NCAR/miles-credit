@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from credit.config import ConfigError, load_config
 from credit.config_paths import resolve_config_paths
 
 from ._common import _PBS_DEFAULTS, _PBS_QUEUES, _nonblank, auto_mem, site_default_mem, torchrun_args_error
@@ -231,10 +232,8 @@ def _load_config(path: str, rep: _Report) -> dict | None:
         rep.error("config", f"File not found: {os.path.abspath(path)}")
         return None
     try:
-        # FullLoader (not safe_load) matches what train_gen2.py uses, so merge
-        # keys and any other FullLoader-only syntax validate the same way here.
-        with open(path) as handle:
-            conf = yaml.load(handle, Loader=yaml.FullLoader)
+        # The same loader as every entry point, so check accepts exactly what training will.
+        return load_config(path)
     except yaml.YAMLError as exc:
         where = ""
         mark = getattr(exc, "problem_mark", None)
@@ -242,10 +241,9 @@ def _load_config(path: str, rep: _Report) -> dict | None:
             where = f" at line {mark.line + 1}, column {mark.column + 1}"
         rep.error("config", f"YAML failed to parse{where}: {exc}")
         return None
-    if not isinstance(conf, dict):
-        rep.error("config", f"Top level must be a mapping, got {type(conf).__name__}.")
+    except ConfigError as exc:
+        rep.error("config", str(exc))
         return None
-    return conf
 
 
 # ---------------------------------------------------------------------------

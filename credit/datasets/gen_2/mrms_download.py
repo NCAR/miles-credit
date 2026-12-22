@@ -53,6 +53,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from credit.config import load_config
 from credit.datasets.MRMS import _S3_URI, _apply_extent
 
 logger = logging.getLogger(__name__)
@@ -190,7 +191,6 @@ def download_mrms(
 
 if __name__ == "__main__":
     import argparse
-    import yaml
 
     parser = argparse.ArgumentParser(description="Download MRMS data from AWS S3.")
     parser.add_argument("--config", required=True, help="Path to YAML config file.")
@@ -202,8 +202,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
+    cfg = load_config(args.config)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     download_mrms(cfg["data"], output_format=args.format)

@@ -19,7 +19,6 @@ Or submit via PBS (see scripts/casper_gen2.sh with SCRIPT=applications/rollout_t
 
 import os
 import sys
-import yaml
 import logging
 import warnings
 import traceback
@@ -43,6 +42,7 @@ from credit.output import load_metadata, make_xarray, save_netcdf_increment
 from credit.postblock.gen1 import GlobalMassFixer, GlobalWaterFixer, GlobalEnergyFixer
 from credit.forecast import load_forecasts
 from credit.pbs import launch_script, launch_script_mpi
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore")
@@ -382,8 +382,7 @@ def main():
         ch.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
         root.addHandler(ch)
 
-    with open(args.model_config) as f:
-        conf = yaml.load(f, Loader=yaml.FullLoader)
+    conf = load_config(args.model_config)
 
     assert "source" in conf["data"], (
         "rollout_to_netcdf_gen2.py requires the v2 nested data schema (conf['data']['source']). "

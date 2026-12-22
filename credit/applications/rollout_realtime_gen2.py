@@ -23,7 +23,6 @@ Output: one NetCDF file per forecast step saved to
 """
 
 import os
-import yaml
 import logging
 import warnings
 import traceback
@@ -50,6 +49,7 @@ from credit.models.checkpoint import load_model_state, load_state_dict_error_han
 from credit.output import load_metadata, make_xarray, save_netcdf_increment
 from credit.postblock.gen1 import GlobalMassFixer, GlobalWaterFixer, GlobalEnergyFixer
 from credit.nwp import build_GFS_init
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore")
@@ -450,8 +450,7 @@ Examples:
     root.addHandler(ch)
 
     # ---- Load config ----
-    with open(args.model_config) as f:
-        conf = yaml.load(f, Loader=yaml.FullLoader)
+    conf = load_config(args.model_config)
 
     assert "source" in conf["data"], (
         "rollout_realtime_gen2.py requires the v2 nested data schema. For v1 configs use rollout_realtime.py."

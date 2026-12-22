@@ -6,6 +6,7 @@ from credit.data import (
     extract_month_day_hour,
     find_common_indices,
 )
+from credit.config import load_config
 
 
 class ERA5_and_Forcing_SingleStep(ERA5_and_Forcing_Dataset):
@@ -198,14 +199,12 @@ class ERA5_and_Forcing_SingleStep(ERA5_and_Forcing_Dataset):
 
 
 if __name__ == "__main__":
-    import yaml
     from torch.utils.data import DataLoader
     from credit.transforms import load_transforms
     from credit.parser import credit_main_parser, training_data_check
     from credit.datasets import setup_data_loading, set_globals
 
-    with open("/glade/derecho/scratch/schreck/repos/miles-credit/production/multistep/wxformer_6h/model.yml") as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config("/glade/derecho/scratch/schreck/repos/miles-credit/production/multistep/wxformer_6h/model.yml")
 
     conf = credit_main_parser(conf, parse_training=True, parse_predict=False, print_summary=False)
     training_data_check(conf, print_summary=False)

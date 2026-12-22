@@ -31,13 +31,13 @@ the correct directives are emitted automatically.
 
 import re
 import os
-import yaml
 import shutil
 import logging
 import subprocess
 
 from credit.cli._common import _PERLMUTTER_ENV_SETUP, _nonblank
 from credit.conda_env import torchrun_path
+from credit.config import load_config
 from credit.run_config import sync_run_config
 
 logger = logging.getLogger(__name__)
@@ -206,8 +206,7 @@ def launch_script(config_file, script_path, launch=True, backend="nccl"):
         launch (bool, optional): If True, submit the job with ``sbatch``. Defaults to True.
         backend (str, optional): Backend for distributed training. Defaults to 'nccl'.
     """
-    with open(config_file, "r") as file:
-        config = yaml.safe_load(file)
+    config = load_config(config_file)
 
     options = _slurm_options(config)
 
@@ -248,8 +247,7 @@ def launch_script_mpi(config_file, script_path, launch=True, backend="nccl"):
         launch (bool, optional): If True, submit the job with ``sbatch``. Defaults to True.
         backend (str, optional): Backend for distributed training. Defaults to 'nccl'.
     """
-    with open(config_file) as cf:
-        config = yaml.load(cf, Loader=yaml.FullLoader)
+    config = load_config(config_file)
 
     options = _slurm_options(config)
 
@@ -315,8 +313,7 @@ def launch_script_torchrun(config_file, script_path, launch=True, backend="nccl"
         launch (bool): If True, submit with ``sbatch``. Defaults to True.
         backend (str): torch.distributed backend. Defaults to 'nccl'.
     """
-    with open(config_file) as cf:
-        config = yaml.load(cf, Loader=yaml.FullLoader)
+    config = load_config(config_file)
 
     options = _slurm_options(config)
     num_nodes = options.get("nodes", 1)

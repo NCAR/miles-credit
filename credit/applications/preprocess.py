@@ -25,6 +25,7 @@ from credit.preblock.scaler import (
     physical_stats_path,
     scaler_dict_from_stats,
 )
+from credit.config import ConfigError, load_config
 from credit.run_config import sync_run_config
 from credit.seed import seed_everything
 from credit.trainers.utils import cycle, effective_mode, load_dataloader, load_dataset
@@ -311,9 +312,8 @@ Examples:
     args = parser.parse_args()
     args.model_config = os.path.abspath(args.model_config)  # so errors report a full path
     try:
-        with open(args.model_config) as config_file:
-            conf = yaml.safe_load(config_file)
-    except (OSError, yaml.YAMLError) as exc:
+        conf = load_config(args.model_config)
+    except (OSError, yaml.YAMLError, ConfigError) as exc:
         print(f"ERROR: failed to load config file '{args.model_config}': {exc}", file=sys.stderr)
         sys.exit(1)
     # Relative paths in the config resolve against its directory, not the cwd.

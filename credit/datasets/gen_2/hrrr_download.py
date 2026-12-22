@@ -59,6 +59,7 @@ from credit.datasets.gen_2.hrrr import (
     _validate_product_request,  # pyright: ignore[reportPrivateUsage]
 )
 from credit.datasets.gen_2.multi_source import make_single_source_subconfig
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 
@@ -249,8 +250,6 @@ if __name__ == "__main__":
 
     import argparse
 
-    import yaml
-
     parser = argparse.ArgumentParser(description="Download HRRR grib2 data from AWS S3.")
     parser.add_argument("-c", "--config", required=True, help="Path to YAML config file.")
     parser.add_argument("--source_name", default=None, help="Name of the source in the data config to download.")
@@ -268,8 +267,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
+    cfg = load_config(args.config)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 

@@ -4,7 +4,7 @@ import logging
 import os
 import sys
 
-import yaml
+from credit.config import load_config
 
 logger = logging.getLogger(__name__)
 
@@ -186,8 +186,7 @@ def _plot(args) -> None:
 
     import torch
 
-    with open(args.config) as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(args.config)
 
     denorm_chain = None
     if args.denorm:  # fail fast, before the slow model/data loading

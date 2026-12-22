@@ -2,13 +2,13 @@ import os
 import numpy as np
 import xarray as xr
 import pandas as pd
-import yaml
 import argparse
 from glob import glob
 from bridgescaler.distributed import DQuantileScaler, DStandardScaler
 from bridgescaler import print_scaler, read_scaler
 from os.path import exists, join
 from mpi4py import MPI
+from credit.config import load_config
 
 scalers = dict(standard=DStandardScaler, quantile=DQuantileScaler)
 
@@ -41,8 +41,7 @@ def main():
     size = comm.Get_size()
     rank = comm.Get_rank()
     config = args_dict.pop("config")
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
     if "scaler" in conf.keys():
         scaler_type = conf["scaler"]["type"]
         scaler_config = conf["scaler"]["options"]

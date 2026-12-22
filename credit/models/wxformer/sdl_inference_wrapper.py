@@ -1,7 +1,6 @@
 # Core Python
 import os
 import sys
-import yaml
 import copy
 import logging
 from typing import List, Dict, Optional, Union, Tuple
@@ -23,6 +22,7 @@ from credit.transforms import load_transforms, Normalize_ERA5_and_Forcing
 from credit.seed import seed_everything
 from credit.interp import full_state_pressure_interpolation
 from credit.output import make_xarray
+from credit.config import load_config
 
 import argparse
 import multiprocessing as mp
@@ -1033,8 +1033,7 @@ if __name__ == "__main__":
     filepath = args.filepath
     device = "cuda"
 
-    with open(os.path.join(filepath, "model.yml"), "r") as f:
-        conf = yaml.safe_load(f)
+    conf = load_config(os.path.join(filepath, "model.yml"))
 
     seed_everything(conf["seed"])
 

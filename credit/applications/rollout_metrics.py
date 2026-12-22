@@ -19,10 +19,10 @@ import pandas as pd
 # ---------- #
 import torch
 import xarray as xr
-import yaml
 
 # ---------- #
 # credit
+from credit.config import load_config
 from credit.data import concat_and_reshape, reshape_only
 from credit.datasets import setup_data_loading
 from credit.datasets.gen_1.era5_multistep_batcher import Predict_Dataset_Batcher
@@ -468,8 +468,7 @@ def main():
     root.addHandler(ch)
 
     # Load the configuration and get the relevant variables
-    with open(config) as cf:
-        conf = yaml.load(cf, Loader=yaml.FullLoader)
+    conf = load_config(config)
 
     conf = credit_main_parser(conf, parse_training=False, parse_predict=True, print_summary=False)
     predict_data_check(conf, print_summary=False)
