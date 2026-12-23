@@ -34,6 +34,7 @@ def test_noop_without_run_dir(tmp_path, monkeypatch):
     assert not sink.enabled
     sink.emit("alive")
     sink.train_progress(0, {"train_loss": [1.0]}, 1, 1)
+    sink.rollout_progress(1, 1, "2020-01-01T00", 40)
     assert not list(tmp_path.iterdir())
 
 
@@ -87,6 +88,32 @@ def test_progress_window_resets_each_epoch(run_env):
     sink.train_progress(1, {"train_loss": [3.0]}, 1, 2)
     progress = [e["data"] for e in _read(run_env) if e["type"] == "train.progress"]
     assert progress[-1]["loss"] == {"mean": 3.0, "min": 3.0, "max": 3.0, "n": 1}
+
+
+def test_rollout_progress_is_throttled_and_always_reports_first_and_last(run_env, monkeypatch):
+    import datetime
+
+    clock = [100.0]
+    monkeypatch.setattr(events.time, "monotonic", lambda: clock[0])
+    sink = events.EventSink(conf={"events": {"progress_every_s": 5}})
+    kw = {"init_range": (datetime.datetime(2020, 1, 1), "2020-01-04T00"), "checkpoint": "/run/checkpoint.pt"}
+    sink.rollout_progress(0, 4, None, 40, **kw)
+    for done in range(1, 5):
+        clock[0] += 2.0
+        sink.rollout_progress(done, 4, datetime.datetime(2020, 1, done), 40, **kw)
+    progress = [e["data"] for e in _read(run_env) if e["type"] == "rollout.progress"]
+    # first call, then once 5 s have passed (at 6 s), then the last init
+    assert [p["inits_done"] for p in progress] == [0, 3, 4]
+    assert progress[0]["init"] is None
+    assert progress[-1] == {
+        "inits_done": 4,
+        "inits_total": 4,
+        "init": "2020-01-04T00:00:00",
+        "init_range": ["2020-01-01T00:00:00", "2020-01-04T00"],
+        "steps_per_init": 40,
+        "checkpoint": "/run/checkpoint.pt",
+        "checkpoint_epoch": None,
+    }
 
 
 def test_io_errors_are_swallowed_and_logged_once(tmp_path, monkeypatch, caplog):

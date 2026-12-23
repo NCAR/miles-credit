@@ -200,6 +200,7 @@ Every line in `events/*.jsonl` has this shape:
 | `train.epoch` | proc | `{epoch, row: {column: value}}`: the `training_log.csv` row for that epoch |
 | `checkpoint.saved` | proc | `{path, epoch, kind}`; `kind` is `latest`, `ema` or `epoch` |
 | `train.stopped` | proc | `{reason, epoch}`; `reason` is `completed \| early_stop \| nan \| epochs_per_job` |
+| `rollout.progress` | proc | see [rollout.progress](#rolloutprogress) |
 | `log` | proc | `{level, logger, message}`, WARNING and above, rate-limited |
 | `error` | proc | `{exc_type, message, traceback_tail}`, written once before the process exits on an exception |
 | `alive` | proc | `{}`, from a daemon thread every `alive_every_s` |
@@ -236,11 +237,34 @@ events are dropped.
 - **`grad_norm`**: `null` when gradient clipping is off.
 - **`samples_per_s`**: may be `null`.
 
+### rollout.progress
+
+```json
+{"inits_done": 12, "inits_total": 30, "init": "2020-01-12T00:00:00",
+ "init_range": ["2020-01-01T00:00:00", "2020-01-30T00:00:00"], "steps_per_init": 40,
+ "checkpoint": "/glade/work/me/run/checkpoint.pt", "checkpoint_epoch": null}
+```
+
+Written by `rollout_gen2.py` (`credit rollout`, kind `rollout`): once with
+`inits_done: 0` before the first forecast, then after each forecast (init time)
+is written.
+
+- **`init`**: the init time of the last forecast written; `null` in the first
+  event.  **`init_range`**: the first and last planned init times.
+- **`inits_done`**: with DDP, rank 0 estimates it for all ranks (each rank
+  writes about one forecast for each of rank 0's); it reaches `inits_total`
+  once every rank is done.
+- **`steps_per_init`**: forecast steps (lead times) per init.
+- **`checkpoint`**: the checkpoint file the model was loaded from;
+  **`checkpoint_epoch`** may be `null`.
+
 ### Cadence
 
 `train.progress` is emitted at most every `progress_every_s` (default 5 s),
-and always on the last batch of an epoch.  `train.vars` follows the same rule
-with `vars_every_s` (default 60 s), and `alive` comes every `alive_every_s`
+and always on the last batch of an epoch.  `rollout.progress` has the same
+limit, and always comes for its first event and when `inits_done` reaches
+`inits_total`.  `train.vars` follows the train.progress rule with
+`vars_every_s` (default 60 s), and `alive` comes every `alive_every_s`
 (default 60 s).  The environment variables `CREDIT_EVENTS_PROGRESS_EVERY_S`,
 `CREDIT_EVENTS_VARS_EVERY_S` and `CREDIT_EVENTS_ALIVE_EVERY_S` set them; a
 config block overrides those when present:
@@ -529,9 +553,10 @@ Response:
   back with `missing: true`.
 - **`progress`** is `"all"` (default) or `"latest"`; anything else is
   `bad_request`.
-  - `latest` keeps only the last `train.progress` and the last `train.vars`
-    per file, but advances the cursor to the end.  It is meant for the first
-    sight of a run and for long gaps; charts then come from `history`.
+  - `latest` keeps only the last `train.progress`, `train.vars` and
+    `rollout.progress` per file, but advances the cursor to the end.  It is
+    meant for the first sight of a run and for long gaps; charts then come
+    from `history`.
   - `all` returns lines up to `max_bytes` (default 4 MB, one budget for the
     whole response).  When the budget runs out, `RunDelta.more` is `true` and
     the cursor stops after the last returned line.

@@ -349,10 +349,13 @@ def test_sync_progress_modes_and_max_bytes(env):
             f.write(ev_line("train.progress", batch=i))
             f.write(ev_line("train.vars", values=[i]))
         f.write(ev_line("checkpoint.saved", path="/x", epoch=0, kind="latest"))
+        for i in range(3):
+            f.write(ev_line("rollout.progress", inits_done=i, inits_total=3, init=None, steps_per_init=40))
     latest = call("sync", {"runs": {run_id: None}, "progress": "latest", "scheduler": False})["runs"][run_id]
     types = [e["type"] for e in latest["events"] if e["file"] == "11.proc.jsonl"]
-    assert sorted(types) == ["checkpoint.saved", "train.progress", "train.vars"]
+    assert sorted(types) == ["checkpoint.saved", "rollout.progress", "train.progress", "train.vars"]
     assert [e["data"]["batch"] for e in latest["events"] if e["type"] == "train.progress"] == [49]
+    assert [e["data"]["inits_done"] for e in latest["events"] if e["type"] == "rollout.progress"] == [2]
     assert latest["cursor"]["events"]["11.proc.jsonl"] == os.path.getsize(proc)
     assert call("sync", {"progress": "none"}, check_ok=False)["error"]["code"] == "bad_request"
     # all + a small byte budget pages through without gaps or duplicates
@@ -365,7 +368,7 @@ def test_sync_progress_modes_and_max_bytes(env):
             break
     assert pages > 3
     proc_offs = [off for f, off in seen if f == "11.proc.jsonl"]
-    assert len(proc_offs) == 101 and len(set(proc_offs)) == 101
+    assert len(proc_offs) == 104 and len(set(proc_offs)) == 104
 
 
 def test_sync_logs_csv_and_missing(env):

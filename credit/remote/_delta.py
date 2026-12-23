@@ -19,7 +19,7 @@ import time
 from credit import runs
 from credit.remote import _guard
 
-PROGRESS_TYPES = ("train.progress", "train.vars")
+PROGRESS_TYPES = ("train.progress", "train.vars", "rollout.progress")
 FRAME_BYTES = 4096
 CSV_SETTLE_S = 2.0
 
@@ -235,8 +235,8 @@ def read_events(run_dir: str, cur: dict, progress: str = "all", budget: list | N
 
     Each event gets ``file`` and ``off`` (where its line starts) and the list is
     sorted by ``ts``.  *progress* is ``all`` (every line, up to ``budget[0]``
-    bytes, which is decremented) or ``latest`` (only the last ``train.progress``
-    and ``train.vars`` per file, still advancing the cursor to the end).
+    bytes, which is decremented) or ``latest`` (only the last ``train.progress``,
+    ``train.vars`` and ``rollout.progress`` per file, still advancing the cursor to the end).
     """
     cur = dict(cur or {})
     events, more = [], False

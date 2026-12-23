@@ -3,7 +3,7 @@
 When a batch script made by ``credit submit`` (or ``credit.remote submit``)
 runs CREDIT, it exports ``CREDIT_RUN_DIR`` and ``CREDIT_JOB_KEY``.  The
 :class:`EventSink` then appends one JSON line per event to
-``$CREDIT_RUN_DIR/events/<job_key>.proc.jsonl``: training progress windows,
+``$CREDIT_RUN_DIR/events/<job_key>.proc.jsonl``: training and rollout progress,
 per-variable running means, epoch rows, checkpoints, the stop reason, warnings,
 a crash's traceback tail, and an ``alive`` heartbeat.  The event catalog is in
 ``docs/source/remote-protocol.md``, section "Events".
@@ -54,6 +54,13 @@ def _env_rank() -> int:
 def _mean(values) -> float | None:
     values = list(values)
     return sum(values) / len(values) if values else None
+
+
+def _iso(value) -> str | None:
+    """A datetime (or cftime / pandas timestamp) as ISO 8601; other values as ``str``; None stays None."""
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 
 def _float(value) -> float | None:
@@ -249,6 +256,47 @@ class EventSink:
                 values = [_mean(results[c]) for c in columns]
                 self.emit("train.vars", {"epoch": epoch, "batch": batch, "values": values})
             self._last_vars = now
+
+    # ------------------------------------------------------------------
+    # Rollout
+    # ------------------------------------------------------------------
+
+    def rollout_progress(
+        self,
+        inits_done: int,
+        inits_total: int,
+        init=None,
+        steps_per_init=None,
+        init_range=None,
+        checkpoint=None,
+        checkpoint_epoch=None,
+    ) -> None:
+        """Emit ``rollout.progress``: forecasts (init times) written so far.
+
+        At most every ``progress_every_s``, and always for the first call and
+        when ``inits_done`` reaches ``inits_total``.  *init* is the init time of
+        the last forecast written and *init_range* the first and last planned
+        ones (datetimes, anything with ``isoformat()``, or strings).
+        """
+        if not self.enabled:
+            return
+        now = time.monotonic()
+        last = inits_total is not None and inits_done >= inits_total
+        if not last and now - self._last_progress < self.cadence["progress_every_s"]:
+            return
+        self._last_progress = now
+        self.emit(
+            "rollout.progress",
+            {
+                "inits_done": inits_done,
+                "inits_total": inits_total,
+                "init": _iso(init),
+                "init_range": [_iso(t) for t in init_range] if init_range else None,
+                "steps_per_init": steps_per_init,
+                "checkpoint": checkpoint,
+                "checkpoint_epoch": checkpoint_epoch,
+            },
+        )
 
 
 class _LogHandler(logging.Handler):
