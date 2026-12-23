@@ -66,11 +66,36 @@ def test_submit_train_dry_run_from_another_directory(tmp_path):
 
     # Both chained jobs log to <config dir>/run, not <cwd>/run.
     assert [ln for ln in lines if ln.startswith("#PBS -o")] == [f"#PBS -o {run / 'logs'}"] * 2
-    # Job 1 runs from a snapshot of the config, jobs 2+ from the reload config; both have absolute paths.
+    # Job 1 runs from the run directory's config snapshot, jobs 2+ from its reload config (written at submit).
     job1_config, job2_config = [ln.removeprefix("CONFIG=") for ln in lines if ln.startswith("CONFIG=")]
-    assert os.path.dirname(job1_config) == str(run / "job_configs")
-    assert job2_config == str(run / "config_reload.yml")
-    for path in (job1_config, job2_config):
+    run_dir = os.path.dirname(job1_config)
+    assert os.path.dirname(run_dir) == str(run / ".credit" / "runs")
+    assert os.path.basename(job1_config) == "config.yml"
+    assert job2_config == os.path.join(run_dir, "config_reload.yml")
+    assert os.listdir(tmp_path / "elsewhere") == []
+
+
+def test_submit_train_snapshots_absolute_paths(tmp_path, monkeypatch):
+    """The run's config snapshot and reload config do not live next to the config, so they hold absolute paths."""
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "config.yml").write_text(CONFIG)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    run = tmp_path / "cfg" / "run"
+
+    scripts = []
+
+    def fake_qsub(script, save_loc=None):
+        scripts.append(script)
+        return f"{len(scripts)}.pbs"
+
+    monkeypatch.setattr(sys.modules["credit.cli._submit"], "_qsub", fake_qsub)
+    monkeypatch.setattr(sys, "argv", ["credit", "submit", "--cluster", "derecho", "-c", "../cfg/config.yml"])
+    cli.main()
+
+    configs = [ln.removeprefix("CONFIG=") for s in scripts for ln in s.splitlines() if ln.startswith("CONFIG=")]
+    assert [os.path.basename(path) for path in configs] == ["config.yml", "config_reload.yml"]
+    for path in configs:
         conf = yaml.safe_load(open(path))
         assert conf["save_loc"] == str(run)
         assert conf["loss"]["args"]["scaler_path"] == str(run / "s.json")
@@ -92,7 +117,8 @@ def test_submit_other_modes_dry_run_from_another_directory(tmp_path, monkeypatch
         lines = capsys.readouterr().out.splitlines()
         assert {ln for ln in lines if ln.startswith("#PBS -o")} == {f"#PBS -o {run / 'logs'}"}
         (config,) = {ln.removeprefix("CONFIG=") for ln in lines if ln.startswith("CONFIG=")}
-        assert yaml.safe_load(open(config))["save_loc"] == str(run)
+        assert os.path.dirname(os.path.dirname(config)) == str(run / ".credit" / "runs")
+        assert os.path.basename(config) == "config.yml"
     assert os.listdir(tmp_path / "elsewhere") == []
 
 

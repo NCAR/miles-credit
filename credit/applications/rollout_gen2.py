@@ -42,6 +42,7 @@ import torch.distributed as dist
 import yaml
 from torch.utils.data import DataLoader
 
+from credit import events
 from credit.config_paths import resolve_config_paths
 from credit.datasets.gen_2.multi_source import MultiSourceDataset
 from credit.datasets.gen_2.channel_utils import ChannelSchema
@@ -230,6 +231,9 @@ def main() -> None:
     for h in root.handlers:
         h.setLevel(level)
 
+    # Structured run events for credit status / the MCP (no-op outside a `credit submit` job).
+    events.init(conf, rank=rank, world_size=world_size)
+
     device = select_device(local_rank)
 
     if mode in ("ddp", "fsdp"):
@@ -319,6 +323,20 @@ def main() -> None:
         verbose=verbose,
     )
 
+    # Rank 0 reports progress for all ranks (an estimate with DDP: each rank writes about one
+    # forecast for each of rank 0's); the last report comes once every rank is done.
+    save_loc = os.path.expandvars(conf["save_loc"])  # as load_model_for_inference resolves it
+    checkpoint = os.path.join(save_loc, "model_checkpoint.pt")
+    if not os.path.isfile(checkpoint):
+        checkpoint = os.path.join(save_loc, "checkpoint.pt")
+    n_inits = len(all_init_times)
+    progress = {
+        "steps_per_init": n_steps,
+        "init_range": (all_init_times[0], all_init_times[-1]) if all_init_times else None,
+        "checkpoint": checkpoint,
+    }
+    events.sink().rollout_progress(0, n_inits, None, **progress)
+
     # ── Rollout ──────────────────────────────────────────────────────────────
     # batch_iter is shared across all forecasts. The sampler groups batches so
     # that each forecast consumes exactly n_steps consecutive batches (1 IC +
@@ -329,7 +347,7 @@ def main() -> None:
     with mp.get_context("spawn").Pool(args.num_cpus) as pool:
         batch_iter = iter(loader)
 
-        for _ in range(len(rank_indices)):
+        for i in range(len(rank_indices)):
             run_forecast(
                 conf=conf,
                 n_steps=n_steps,
@@ -346,6 +364,8 @@ def main() -> None:
                 verbose=verbose,
                 calendar=calendar,
             )
+            done = i + 1 if world_size == 1 else min(n_inits - 1, (i + 1) * world_size)
+            events.sink().rollout_progress(done, n_inits, all_init_times[rank_indices[i]], **progress)
 
         pool.close()
         pool.join()
@@ -356,6 +376,7 @@ def main() -> None:
     # it out from under a still-running rank mid-collective.
     if mode in ("ddp", "fsdp"):
         dist.barrier()
+        events.sink().rollout_progress(n_inits, n_inits, all_init_times[-1] if all_init_times else None, **progress)
         cleanup()
 
 

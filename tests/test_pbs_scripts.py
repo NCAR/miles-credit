@@ -1474,10 +1474,13 @@ class TestTorchrunArgs:
         assert f"--nproc-per-node=${{NGPUS}} {NUMA} --max-restarts=0 \\" in script
 
     @pytest.mark.parametrize("bad", [{"numa-binding": "node"}, 3, [NUMA, 0]])
-    def test_bad_type_exits(self, bad, capsys):
-        with pytest.raises(SystemExit):
+    def test_bad_type_is_refused(self, bad, capsys):
+        from credit.cli._submit import SubmitError
+
+        # A SubmitError, so credit.remote answers config_error rather than exiting...
+        with pytest.raises(SubmitError, match="slurm.torchrun_args must be a string or a list of strings"):
             _slurm_args(slurm_cfg={**self.SLURM_CFG, "torchrun_args": bad})
-        assert "slurm.torchrun_args must be a string or a list of strings" in capsys.readouterr().err
+        # ...and the CLI wrapper still prints it and exits 1.
         with pytest.raises(SystemExit):
             self._pbs_args("casper", pbs_cfg={"torchrun_args": bad})
         assert "pbs.torchrun_args must be a string or a list of strings" in capsys.readouterr().err
@@ -1635,8 +1638,12 @@ class TestSubmitDryRun:
         args = self._submit_args(chain=1, reload=True)
         args.config = str(cfg)
         _submit(args)
-        # reload config should have been written
-        assert (tmp_path / "config_reload.yml").exists()
+        # The job runs the run directory's reload config; a dry run names it
+        # but writes nothing (it is written at submit time).
+        out = capsys.readouterr().out
+        assert f"{tmp_path}/.credit/runs/train-" in out
+        assert "/config_reload.yml" in out
+        assert not (tmp_path / "config_reload.yml").exists()
 
 
 # ---------------------------------------------------------------------------

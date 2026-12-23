@@ -153,6 +153,7 @@ def _zarr_dims(glob_path: str) -> list[str] | None:
 def _write_job_config(config_path: str, filename: str, reload: bool = False) -> str:
     """Write a copy of *config_path* to ``<save_loc>/<filename>`` for a batch job to run from; return its path.
 
+    An absolute *filename* is written there instead of under ``save_loc``.
     Relative paths are made absolute first, since the copy does not live next to the original.
     With *reload*, the trainer fields required for a clean resume are also set.
     """
@@ -175,9 +176,13 @@ def _write_job_config(config_path: str, filename: str, reload: bool = False) -> 
     return path
 
 
-def _write_reload_config(config_path: str) -> str:
-    """Write ``<save_loc>/config_reload.yml``: *config_path* patched to resume from the last checkpoint."""
-    return _write_job_config(config_path, "config_reload.yml", reload=True)
+def _write_reload_config(config_path: str, out_path: str | None = None) -> str:
+    """Write *config_path* patched to resume from the last checkpoint; return the path written.
+
+    It goes to *out_path* (default ``<save_loc>/config_reload.yml``; ``credit submit``
+    passes the run directory's ``config_reload.yml``).
+    """
+    return _write_job_config(config_path, out_path or "config_reload.yml", reload=True)
 
 
 def _convert(args: argparse.Namespace) -> None:
