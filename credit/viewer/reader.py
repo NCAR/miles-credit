@@ -369,7 +369,14 @@ def _normalize(data, lat, lon, units, long_name) -> Field:
         step = (lon[-1] - lon[0]) / (lon.size - 1)
         if step > 0 and abs((lon[-1] - lon[0]) - 360.0) <= _UNIFORM_TOL_CELLS * step:
             lon, data = lon[:-1], data[:, :-1]
-    lon = ((lon + 180.0) % 360.0) - 180.0
+    wrapped = ((lon + 180.0) % 360.0) - 180.0
+    if lon.size > 1:
+        step = (lon.max() - lon.min()) / (lon.size - 1)
+        if step > 0 and (lon.max() - lon.min()) + step < 360.0 - _UNIFORM_TOL_CELLS * step:
+            # Regional grid: keep an eastern edge at exactly +180 there instead of wrapping it to -180, which
+            # would put that column at the far west and break the even spacing.
+            wrapped = np.where(np.isclose(lon, 180.0), 180.0, wrapped)
+    lon = wrapped
     order = np.argsort(lon, kind="stable")
     if not np.array_equal(order, np.arange(lon.size)):
         lon = lon[order]

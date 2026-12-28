@@ -17,7 +17,7 @@ def _viewer(args) -> None:
         )
 
     try:
-        app = create_app(args.path)
+        app = create_app(args.path, host=args.host)
     except FileNotFoundError as e:
         raise SystemExit(str(e))
 

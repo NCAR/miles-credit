@@ -29,8 +29,9 @@ trust, since the viewer has no authentication.
 
 ```{warning}
 **The viewer has no authentication.** On a shared login node, `127.0.0.1` is reachable by every other user
-on that node, so anyone there can read the forecast directory you served. The server also does not check the
-`Host` header, so a web page open in your browser could in principle reach it (DNS rebinding). Do not serve
+on that node, so anyone there can read the forecast directory you served. When bound to loopback (the default) the server
+rejects requests whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]` (HTTP 400), which blocks browser
+DNS-rebinding; with `--host 0.0.0.0` that check is off. Neither stops another user on the same node. Do not serve
 data that others on the machine should not see, and prefer a compute node or a node you control. If port 8000
 is already taken, pick another with `--port` and check that the tunnel reaches *your* server, not someone
 else's.
@@ -57,7 +58,7 @@ Requirements on the data:
 - Standard and non-standard calendars (for example `noleap`) are both handled.
 - Latitude may run either direction and longitude may be 0-360 or -180..180; both are normalized, and a
   global grid that already repeats its first column at 360 is accepted. A regional grid that crosses the
-  dateline (for example 170E to 170W) is not supported.
+  dateline (for example 170E to 170W) is not supported; one that ends exactly at 180E is.
 - Variables with a `level` dimension get a level selector. Gen2 output is on model levels,
   so the selector lists level indices, not pressures. Variables with any other dimension longer than one
   (a pressure axis, ensemble members) are not offered yet.
@@ -76,7 +77,7 @@ queue instead of running in parallel.
 - `wind_speed` is offered when `U`/`V` (or `u_component_of_wind`/`v_component_of_wind`) exist with
   identical levels. If both naming schemes are present, `U`/`V` is used.
 - `wind_speed_10m` is offered when `VAR_10U` and `VAR_10V` exist.
-- "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential `Z` as dam.
+- "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential (`Z`, `Z500`, `geopotential`) as dam.
 - The legend title shows the variable's units, for example `temperature (°C)` or `wind_speed (m s⁻¹)`.
 - If a file has no `units` attribute (for example a rollout written with `output.metadata: null`), the viewer
   falls back to a small table of well-known names (`DEFAULT_UNITS` in `credit/viewer/derived.py`, e.g.

@@ -112,9 +112,9 @@ def get_field(store: ForecastStore, run: str, fhr: int, var: str, level=None) ->
     for u_name, v_name in pairs:
         try:
             u = _with_default_units(store.get_field(run, fhr, u_name, level), u_name)
+            v = store.get_field(run, fhr, v_name, level)
         except UnknownVariableError:
-            continue  # this naming scheme is not in the data; try the next
-        v = store.get_field(run, fhr, v_name, level)
+            continue  # this naming scheme is incomplete or absent in the data; try the next
         return Field(np.hypot(u.data, v.data), u.lat, u.lon, u.units, long_name, u.units_inferred)
     wanted = " or ".join(f"{u}/{v}" for u, v in pairs)
     raise UnknownVariableError(f"derived variable {var!r} needs {wanted} in the data")
@@ -127,7 +127,7 @@ def _conversion(units: Optional[str], var: str):
         return "degC", lambda d: d - np.float32(273.15)
     if u == "Pa":
         return "hPa", lambda d: d / np.float32(100.0)
-    if u in ("m**2 s**-2", "m2 s-2", "m^2/s^2") and var.upper().startswith("Z"):
+    if u in ("m**2 s**-2", "m2 s-2", "m^2/s^2") and (var.upper().startswith("Z") or var.lower() == "geopotential"):
         return "dam", lambda d: d / np.float32(G * 10.0)
     return None
 

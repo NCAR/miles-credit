@@ -17,6 +17,7 @@
   #panel { position:absolute; top:12px; left:12px; width:280px; max-width:calc(100vw - 24px); box-sizing:border-box;
     padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; z-index:2; }
   #panel h1 { font-size:15px; margin:0 0 8px; }
+  [hidden] { display:none !important; }   /* "label { display:block }" would otherwise defeat the hidden attribute */
   label { display:block; margin:8px 0 2px; font-size:12px; opacity:.75; }
   select, input[type=range], button { width:100%; box-sizing:border-box; color:var(--fg); background:var(--bg);
     border:1px solid var(--line); border-radius:6px; padding:5px 6px; font:inherit; }
@@ -109,7 +110,13 @@ async function loadRuns() {
   await loadMeta();
 }
 
+function stopPlay() {
+  if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  el.play.textContent = "▶";
+}
+
 async function loadMeta() {
+  stopPlay();                                    // the hour list is about to change under the timer
   const myMeta = ++state.metaReq;
   const meta = await getJSON("api/meta?run=" + encodeURIComponent(el.run.value));
   if (myMeta !== state.metaReq) return;          // the run was changed again while this was loading
@@ -130,7 +137,11 @@ function onVarChange(doRender = true) {
   const v = currentVar();
   const has = v && v.levels && v.levels.length;
   el.level.hidden = el.levelLabel.hidden = !has;
-  if (has) fill(el.level, v.levels);
+  if (has) {
+    const prev = el.level.value;                 // keep the selected level when the new variable offers it
+    fill(el.level, v.levels);
+    if (v.levels.map(String).includes(prev)) el.level.value = prev;
+  }
   if (doRender) render();
 }
 
@@ -228,6 +239,7 @@ async function render() {
   if (!state.meta || !state.hours.length) return;
   const myReq = ++state.req;
   const v = currentVar();
+  if (!v) { setStatus("This run has no variables the viewer can draw.", true); return; }
   const fhr = state.hours[Number(el.fhr.value)];
   el.fhrLabel.textContent = `Forecast hour: +${fhr} h`;
   const q = new URLSearchParams({ run:el.run.value, fhr:String(fhr), var:v.name, convert:String(el.convert.checked) });
@@ -242,6 +254,7 @@ async function render() {
   if (myReq !== state.req) return;               // a newer request superseded this one
   state.busy = false;
   await mapReady;
+  if (myReq !== state.req) return;               // superseded while the basemap was still loading
   state.current = { f, v };
   draw(f, v);
   setStatus(`${v.name}${v.levels && v.levels.length ? " @ level " + el.level.value : ""}, ${f.shape[1]}×${f.shape[0]}`);
@@ -254,7 +267,8 @@ el.convert.addEventListener("change", render);
 el.opacity.addEventListener("change", () => { if (state.current) draw(state.current.f, state.current.v); });
 el.fhr.addEventListener("input", render);
 el.play.addEventListener("click", () => {
-  if (state.timer) { clearInterval(state.timer); state.timer = null; el.play.textContent = "▶"; return; }
+  if (state.timer) { stopPlay(); return; }
+  if (state.hours.length < 2) return;            // nothing to animate
   el.play.textContent = "❚❚";
   state.timer = setInterval(() => {
     if (state.busy) return;                      // wait for the current hour: do not queue requests over a slow link

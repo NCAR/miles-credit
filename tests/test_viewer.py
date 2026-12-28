@@ -611,3 +611,96 @@ def test_cli_viewer_parses():
 
     args = _build_parser().parse_args(["viewer", "/some/dir", "--port", "8123"])
     assert args.command == "viewer" and args.path == "/some/dir" and args.port == 8123 and args.host == "127.0.0.1"
+
+
+# ---------------------------------------------------------------- review follow-ups
+def test_geopotential_long_name_converts_to_dam():
+    assert derived.is_convertible("m**2 s**-2", "geopotential")
+    assert derived.is_convertible("m**2 s**-2", "Z500")
+    assert not derived.is_convertible("m**2 s**-2", "temperature")
+
+
+def test_wind_speed_falls_through_when_a_component_is_missing(tmp_path):
+    """U exists without V, but the ERA5-named pair is complete: wind_speed must use the second pair."""
+    ds = _dataset(n_time=1).drop_vars(["V"])  # short names U (no V) ...
+    ds["u_component_of_wind"] = ds["U"] * 0 + 3.0
+    ds["v_component_of_wind"] = ds["U"] * 0 + 4.0
+    store = ForecastStore(_write_single(tmp_path, ds))
+    f = derived.get_field(store, RUN, 6, "wind_speed", 10)
+    assert np.allclose(f.data, 5.0)
+
+
+def test_regional_grid_ending_at_180_is_not_wrapped_to_the_west(tmp_path):
+    lon = np.array([150.0, 160.0, 170.0, 180.0])
+    ds = xr.Dataset(
+        {"SP": (("time", "latitude", "longitude"), np.arange(12, dtype="f4").reshape(1, 3, 4))},
+        coords={"time": pd.date_range("2026-01-01T06", periods=1), "latitude": [30.0, 35.0, 40.0], "longitude": lon},
+    )
+    f = ForecastStore(_write_single(tmp_path, ds)).get_field(RUN, 6, "SP")
+    assert list(f.lon) == [150.0, 160.0, 170.0, 180.0] and f.data.shape == (3, 4)
+
+
+def _client_for(root, host):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from credit.viewer.server import create_app
+
+    return TestClient(create_app(root, host=host))
+
+
+@pytest.mark.parametrize("header", ["localhost:8000", "127.0.0.1:8000", "[::1]:8000", "LOCALHOST"])
+def test_loopback_server_accepts_loopback_host_headers(gen2_root, header):
+    r = _client_for(gen2_root, "127.0.0.1").get("/api/runs", headers={"Host": header})
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize("header", ["evil.example", "evil.example:8000", "localhost.evil.example", ""])
+def test_loopback_server_rejects_other_host_headers(gen2_root, header):
+    """A web page reaching the server through a rebinding hostname must get a 400, not data."""
+    r = _client_for(gen2_root, "127.0.0.1").get("/api/runs", headers={"Host": header})
+    assert r.status_code == 400
+
+
+def test_non_loopback_bind_does_not_filter_host_headers(gen2_root):
+    r = _client_for(gen2_root, "0.0.0.0").get("/api/runs", headers={"Host": "casper-login.example"})
+    assert r.status_code == 200
+
+
+def _viewer_args(path, host="127.0.0.1", port=8123):
+    import argparse
+
+    return argparse.Namespace(path=str(path), host=host, port=port)
+
+
+def test_cli_viewer_reports_missing_uvicorn(monkeypatch, gen2_root):
+    import sys
+
+    from credit.cli._viewer import _viewer
+
+    monkeypatch.setitem(sys.modules, "uvicorn", None)  # makes `import uvicorn` raise ImportError
+    with pytest.raises(SystemExit, match="pip install"):
+        _viewer(_viewer_args(gen2_root))
+
+
+def test_cli_viewer_reports_missing_directory(tmp_path):
+    pytest.importorskip("fastapi")
+    uvicorn = pytest.importorskip("uvicorn")  # noqa: F841
+    from credit.cli._viewer import _viewer
+
+    with pytest.raises(SystemExit, match="not found"):
+        _viewer(_viewer_args(tmp_path / "nope"))
+
+
+def test_cli_viewer_starts_uvicorn_with_the_bind_address(monkeypatch, gen2_root, capsys):
+    pytest.importorskip("fastapi")
+    uvicorn = pytest.importorskip("uvicorn")
+    from credit.cli._viewer import _viewer
+
+    calls = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.update(app=app, **kw))
+    _viewer(_viewer_args(gen2_root, port=8123))
+    assert calls["host"] == "127.0.0.1" and calls["port"] == 8123
+    out = capsys.readouterr().out
+    assert "1 run(s)" in out and "ssh -L 8123:localhost:8123" in out
