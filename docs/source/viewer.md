@@ -72,12 +72,62 @@ forecast into the same directory, reload the page: the browser keeps fields it h
 File reads are serialized with a lock (the netCDF/HDF5 libraries are not thread-safe), so concurrent requests
 queue instead of running in parallel.
 
+## Using the page
+
+- **Header:** the NSF NCAR logo and "CREDIT Viewer", plus buttons for the layer list, settings and shortcuts. The
+  page follows the NSF NCAR brand guide (Poppins, with Helvetica as the fallback, and the NSF NCAR blues); it
+  switches to a dark theme when your system does.
+- **Layers:** pick one shaded variable (*Fill*) and any number of contour overlays (*Lines*). A level selector
+  appears when a selected variable has levels. The list can be filtered by name.
+- **Time bar:** choose the model run, step or play through the forecast hours, set the animation speed, and drag
+  the hour slider. The valid time and the run's init time are shown next to the slider (valid time needs a
+  run directory name that carries the init time).
+- **Keyboard shortcuts** (press `?` in the page): `←`/`→` or `,`/`.` step the hour, `Space` plays or pauses,
+  `Home`/`End` jump to the first or last hour, `Shift`+`←`/`→` change the model run, `[`/`]` change the speed.
+- **Settings (gear button):** basemap, fill opacity, and per layer the colormap, units, line color and contour
+  interval. Choices are remembered in this browser (`localStorage`); *Reset to defaults* clears them.
+- **Basemaps:** Carto Positron, Dark Matter and Voyager, OpenFreeMap Liberty and Bright, and a Plain background
+  that needs no internet. If the chosen basemap does not load within 10 seconds the page switches to Plain.
+
+## Display defaults (colormaps, ranges, contours, basemaps)
+
+Defaults for each kind of variable live in `credit/metadata/viewer_defaults.yaml`: the colormap, display units,
+value range and contour interval, matched by variable name or by the units stored in the file. To change them
+without editing the package, write a YAML file with only your changes and pass it with `--styles`:
+
+```bash
+credit viewer /path/to/save_dir --styles my_styles.yaml
+```
+
+```yaml
+colormaps:
+  mine: ["#F1F0EE", "#42C0FF", "#0057C2", "#00357A"]     # hex colors, low to high
+variable_types:
+  temperature:            # change one entry; its other keys keep their defaults
+    colormap: mine
+    range: [-30, 30]      # in the display units
+    contour_interval: 2
+  radar:                  # or add a new type
+    names: [refc]
+    colormap: viridis
+    range: [0, 70]
+basemaps:
+  mine: {label: "My tiles", style: "https://example.org/style.json"}
+```
+
+Your file is merged key by key into the defaults and validated at startup (unknown colormaps, a `range` with
+min >= max, or a bad `default_basemap` stop the server with a clear message). A fixed `range` and
+`contour_interval` apply only while a variable is shown in the style's `units`; in other units the page scales
+automatically. See the comments in the YAML file for every key. `GET /api/styles` returns the merged result.
+
 ## Derived fields and units
 
 - `wind_speed` is offered when `U`/`V` (or `u_component_of_wind`/`v_component_of_wind`) exist with
   identical levels. If both naming schemes are present, `U`/`V` is used.
 - `wind_speed_10m` is offered when `VAR_10U` and `VAR_10V` exist.
-- "Convert units" (on by default) shows K as °C, Pa as hPa, and geopotential (`Z`, `Z500`, `geopotential`) as dam.
+- Display units follow the style defaults (K as °C, Pa as hPa, geopotential `Z`, `Z500`, `geopotential` as dam) and
+  can be changed per layer in Settings: K as K, °C or °F; Pa as Pa or hPa; geopotential as m² s⁻², dam or m; wind
+  speed as m s⁻¹, kt, mph or km/h. Fields with other units (or none) are shown as stored.
 - The legend title shows the variable's units, for example `temperature (°C)` or `wind_speed (m s⁻¹)`.
 - If a file has no `units` attribute (for example a rollout written with `output.metadata: null`), the viewer
   falls back to a small table of well-known names (`DEFAULT_UNITS` in `credit/viewer/derived.py`, e.g.
@@ -96,8 +146,9 @@ All read-only JSON; the static page is served at `/`.
 | Endpoint | Returns |
 |----------|---------|
 | `GET /api/runs` | `{"runs": [...]}`, newest first |
-| `GET /api/meta?run=R` | forecast hours and variables (`name`, `units`, `long_name`, `levels`) |
-| `GET /api/field?run=R&fhr=H&var=V[&level=L][&convert=true]` | one 2-D field: base64 little-endian float32 `data`, `shape` `[n_lat, n_lon]` (south-to-north rows), `bounds`, `units`, `min`, `max` |
+| `GET /api/meta?run=R` | `init`, forecast hours, `valid_times`, and variables (`name`, `units`, `long_name`, `levels`, `unit_options`, `style`) |
+| `GET /api/styles` | the merged display defaults (colormaps, variable types, basemaps) |
+| `GET /api/field?run=R&fhr=H&var=V[&level=L][&units=U][&convert=true]` | one 2-D field: base64 little-endian float32 `data`, `shape` `[n_lat, n_lon]` (south-to-north rows), `bounds`, `units`, `unit_options`, `min`, `max` |
 
 Notes on `/api/field`:
 
@@ -105,16 +156,23 @@ Notes on `/api/field`:
   is `n_lon + 1` wide and the field closes at the dateline with no gap. Regional grids are unchanged.
 - Responses are gzip-compressed when the client allows it. A 0.25° field is about 5.5 MB uncompressed; how
   much gzip saves depends on the data (smooth fields shrink a lot, noisy real fields much less).
-- `convertible` says whether `convert=true` would change this field (K, Pa and geopotential can be converted;
-  no units, or units such as m/s, cannot). The page uses it to skip re-fetching when "Convert units" is toggled
-  for a field it cannot change.
+- `units=U` converts to one of the field's `unit_options` (HTTP 422 otherwise); `convert=true` is the older
+  switch for the default display units, and `convertible` says whether it would change the field.
 - The page keeps the most recently used fields in memory, up to about 200 MB (roughly 50 fields at 0.25°), so
   revisiting an hour or variable, replaying the loop, and changing opacity do not hit the server again. A loop
   longer than the budget re-fetches its oldest hours on each pass.
 
 ## Browser requirements
 
-The page loads MapLibre GL JS and the basemap style from public CDNs, so the *browser*
-needs internet access (the server does not). autumnplot-gl 4.1.1 is vendored under
-`credit/viewer/static/vendor/autumnplot-gl/` (MIT license included). To use a different
-basemap, change the `BASEMAP` constant in `credit/viewer/static/index.html`.
+The page loads MapLibre GL JS, the Poppins font and the basemap style from public CDNs, so the *browser*
+needs internet access (the server does not); with the Plain basemap and no font access the page still works,
+using Helvetica. autumnplot-gl 4.1.1 is vendored under
+`credit/viewer/static/vendor/autumnplot-gl/` (MIT license included). To add a
+basemap, list it under `basemaps:` in a `--styles` file (see above).
+
+## Acknowledgment
+
+The page carries the NSF NCAR logo (used as supplied; it has to stay locked up with the NSF mark) and the required
+NSF acknowledgment statement, under *About and acknowledgment* in the layer panel. Please keep both when you
+adapt the page. The logo file is `credit/viewer/static/img/NSF-NCAR_Logo_Color-White_RGB.png`; per the NSF NCAR
+brand guide it goes on Dark Blue or Space backgrounds, never on NCAR Blue.

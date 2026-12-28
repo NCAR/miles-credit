@@ -601,7 +601,7 @@ def test_api_unsupported_grids_return_422(tmp_path):
 
 def test_api_serves_index(client):
     r = client.get("/")
-    assert r.status_code == 200 and "CREDIT forecast viewer" in r.text
+    assert r.status_code == 200 and "CREDIT Viewer" in r.text
     assert client.get("/vendor/autumnplot-gl/marchingsquares.wasm").status_code == 200
 
 
@@ -704,3 +704,126 @@ def test_cli_viewer_starts_uvicorn_with_the_bind_address(monkeypatch, gen2_root,
     assert calls["host"] == "127.0.0.1" and calls["port"] == 8123
     out = capsys.readouterr().out
     assert "1 run(s)" in out and "ssh -L 8123:localhost:8123" in out
+
+
+# ---------------------------------------------------------------- styles, units, valid times
+def test_unit_options_and_convert_to():
+    assert derived.unit_options("K", "T") == ["K", "degC", "degF"]
+    assert derived.unit_options("m s**-1", "U") == ["m s**-1", "kt", "mph", "km/h"]
+    assert derived.unit_options("m**2 s**-2", "Z500")[1] == "dam"
+    assert derived.unit_options("m**2 s**-2", "T") == [] and derived.unit_options(None, "T") == []
+    f = derived.Field(np.array([[273.15, 373.15]], "f4"), np.array([0.0]), np.array([0.0, 1.0]), "K")
+    assert np.allclose(derived.convert_to(f, "T", "degC").data, [[0.0, 100.0]], atol=1e-4)
+    assert np.allclose(derived.convert_to(f, "T", "degF").data, [[32.0, 212.0]], atol=1e-3)
+    assert derived.convert_to(f, "T", "K") is f
+    with pytest.raises(ValueError, match="cannot show"):
+        derived.convert_to(f, "T", "hPa")
+    wind = derived.Field(np.array([[10.0]], "f4"), np.array([0.0]), np.array([0.0]), "m s**-1")
+    assert np.allclose(derived.convert_to(wind, "U", "kt").data, 19.43844, atol=1e-4)
+    assert not derived.is_convertible("m s**-1", "U")  # no *default* conversion for wind
+
+
+def test_load_styles_defaults_resolve_and_match():
+    from credit.viewer.styles import load_styles, style_name
+
+    s = load_styles()
+    assert s["default_basemap"] in s["basemaps"] and "plain" in s["basemaps"]
+    t = s["variable_types"]["temperature"]
+    assert t["colormap"] == "rdylbu_r" and t["units"] == "degC" and t["range"] == [-40, 40]
+    assert s["variable_types"]["geopotential"]["range"] is None  # falls back to default_style
+    assert style_name(s, "T", "K") == "temperature"  # by name
+    assert style_name(s, "anything", "Pa") == "pressure"  # by units
+    assert style_name(s, "anything", "furlongs") == "default"
+
+
+def test_user_styles_are_merged_and_validated(tmp_path):
+    from credit.viewer.styles import load_styles
+
+    user = tmp_path / "mine.yaml"
+    user.write_text(
+        "colormaps:\n  mine: ['#000000', '#ffffff']\n"
+        "variable_types:\n  temperature:\n    colormap: mine\n    range: [-10, 10]\n"
+        "  radar:\n    names: [refc]\n    colormap: mine\n"
+    )
+    s = load_styles(user)
+    assert s["variable_types"]["temperature"]["colormap"] == "mine"
+    assert s["variable_types"]["temperature"]["units"] == "degC"  # untouched keys survive the merge
+    assert s["variable_types"]["temperature"]["names"][0] == "T"
+    assert "radar" in s["variable_types"] and "ncar" in s["colormaps"]
+
+    bad = tmp_path / "bad.yaml"
+    for text, msg in [
+        ("variable_types:\n  temperature:\n    colormap: nope\n", "unknown colormap"),
+        ("variable_types:\n  temperature:\n    range: [5, 1]\n", "range must be"),
+        ("variable_types:\n  temperature:\n    contour_interval: -2\n", "contour_interval"),
+        ("colormaps:\n  x: ['red']\n", "colormaps.x"),
+        ("default_basemap: nowhere\n", "default_basemap"),
+        ("surprise: 1\n", "unknown top-level"),
+        ("- just\n- a list\n", "mapping"),
+    ]:
+        bad.write_text(text)
+        with pytest.raises(ValueError, match=msg):
+            load_styles(bad)
+    with pytest.raises(FileNotFoundError):
+        load_styles(tmp_path / "missing.yaml")
+
+
+def test_api_styles_meta_and_units(client):
+    styles = client.get("/api/styles").json()
+    assert "temperature" in styles["variable_types"] and styles["basemaps"]
+    meta = client.get("/api/meta", params={"run": RUN}).json()
+    assert meta["init"] == "2026-01-01T00:00Z"
+    assert meta["valid_times"] == ["2026-01-01T06:00Z", "2026-01-01T12:00Z", "2026-01-01T18:00Z"]
+    v = {x["name"]: x for x in meta["variables"]}
+    assert v["T"]["unit_options"] == ["K", "degC", "degF"] and v["T"]["style"] == "temperature"
+    assert v["wind_speed"]["unit_options"][1] == "kt" and v["SP"]["style"] == "pressure"
+    base = {"run": RUN, "fhr": 6, "var": "T", "level": 10}
+    k = client.get("/api/field", params=base).json()
+    f = client.get("/api/field", params={**base, "units": "degF"}).json()
+    assert f["units"] == "degF" and f["unit_options"] == ["K", "degC", "degF"]
+    arr_k = np.frombuffer(base64.b64decode(k["data"]), "<f4")
+    arr_f = np.frombuffer(base64.b64decode(f["data"]), "<f4")
+    assert np.allclose(arr_f, (arr_k - 273.15) * 1.8 + 32, atol=1e-2)
+    assert client.get("/api/field", params={**base, "units": "hPa"}).status_code == 422
+
+
+def test_meta_without_init_time_has_no_valid_times(tmp_path):
+    ds = _dataset(n_time=1)
+    (tmp_path / "scratch_run").mkdir()
+    ds.to_netcdf(tmp_path / "scratch_run" / "full.nc")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from credit.viewer.server import create_app
+
+    c = TestClient(create_app(tmp_path / "scratch_run"))
+    meta = c.get("/api/meta", params={"run": "scratch_run"}).json()
+    assert meta["init"] is None and meta["valid_times"] is None
+
+
+def test_cli_viewer_rejects_bad_styles_file(gen2_root, tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("uvicorn")
+    from credit.cli._viewer import _viewer
+
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("default_basemap: nowhere\n")
+    args = _viewer_args(gen2_root)
+    args.styles = str(bad)
+    with pytest.raises(SystemExit, match="default_basemap"):
+        _viewer(args)
+
+
+def test_page_assets_are_served_and_branded(client):
+    """Every local file the page references exists, and the NSF NCAR logo and acknowledgment are present."""
+    import re
+
+    html = client.get("/").text
+    for src in re.findall(r'(?:src|href)="((?!https?:|data:|#)[^"]+)"', html):
+        assert client.get("/" + src).status_code == 200, src
+    assert "NSF-NCAR_Logo_Color-White_RGB.png" in html and "NSF NCAR, operated by UCAR" in html
+    assert "managed by the University Corporation for Atmospheric Research" in " ".join(
+        html.split()
+    )  # required NSF statement
+    assert "NSF-NCAR" not in html.replace("NSF-NCAR_Logo", "")  # naming: "NSF NCAR", never "NSF-NCAR"

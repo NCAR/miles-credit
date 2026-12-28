@@ -404,11 +404,19 @@ def _build_parser() -> argparse.ArgumentParser:
             Examples:
               credit viewer /path/to/save_dir
               credit viewer /path/to/save_dir --port 8123
+              credit viewer /path/to/save_dir --styles my_styles.yaml
         """),
     )
     p.add_argument("path", metavar="PATH", help="Forecast output directory")
     p.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1, local only)")
     p.add_argument("--port", type=int, default=8000, help="Port (default: 8000)")
+    p.add_argument(
+        "--styles",
+        metavar="YAML",
+        default=None,
+        help="YAML file of colormaps, contour spacing, value ranges and basemaps, merged into "
+        "credit/metadata/viewer_defaults.yaml",
+    )
 
     # ---- ask ----
     p = sub.add_parser(

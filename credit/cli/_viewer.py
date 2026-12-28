@@ -10,10 +10,12 @@ def _viewer(args) -> None:
     """Run ``credit viewer``: build the app and serve it with uvicorn.
 
     Args:
-        args: Parsed arguments with ``path`` (directory to serve), ``host`` and ``port``.
+        args: Parsed arguments with ``path`` (directory to serve), ``host``, ``port`` and optionally ``styles``
+            (YAML file merged into the display defaults).
 
     Raises:
-        SystemExit: If fastapi/uvicorn are not installed or ``path`` does not exist.
+        SystemExit: If fastapi/uvicorn are not installed, ``path`` does not exist, or the styles file is missing or
+            invalid.
     """
     try:
         import uvicorn
@@ -25,8 +27,8 @@ def _viewer(args) -> None:
         )
 
     try:
-        app = create_app(args.path, host=args.host)
-    except FileNotFoundError as e:
+        app = create_app(args.path, host=args.host, styles=getattr(args, "styles", None))
+    except (FileNotFoundError, ValueError) as e:
         raise SystemExit(str(e))
 
     host, port = args.host, args.port

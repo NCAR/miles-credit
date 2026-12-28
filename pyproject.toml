@@ -91,7 +91,7 @@ packages = ["credit.applications", "credit", "credit.cli", "credit.models", "cre
 
 [tool.setuptools.package-data]
 "credit.metadata" = ["*.yaml", "*.yml", "*.nc", "*.csv"]
-"credit.viewer" = ["static/*.html", "static/vendor/autumnplot-gl/*"]
+"credit.viewer" = ["static/*.html", "static/vendor/autumnplot-gl/*", "static/img/*.png"]
 
 [tool.setuptools_scm]
 version_file = "credit/_version.py"

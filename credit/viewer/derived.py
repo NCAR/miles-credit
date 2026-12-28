@@ -159,43 +159,127 @@ def get_field(store: ForecastStore, run: str, fhr: int, var: str, level=None) ->
     raise UnknownVariableError(f"derived variable {var!r} needs {wanted} in the data")
 
 
-def _conversion(units: Optional[str], var: str):
-    """``(new_units, func)`` converting ``units`` to a display unit, or ``None`` if there is nothing to convert."""
+_SPEED_UNITS = ("m s**-1", "m s-1", "m/s", "m s^-1")
+_GEOPOTENTIAL_UNITS = ("m**2 s**-2", "m2 s-2", "m^2/s^2")
+_F32 = np.float32
+
+# unit class -> (default display units or None, {target units: converter or None for "no change"}). The first
+# target of each class is the native unit. Targets are API names; the page prettifies them.
+_CLASSES = {
+    "K": (
+        "degC",
+        {
+            "K": None,
+            "degC": lambda d: d - _F32(273.15),
+            "degF": lambda d: (d - _F32(273.15)) * _F32(1.8) + _F32(32.0),
+        },
+    ),
+    "Pa": ("hPa", {"Pa": None, "hPa": lambda d: d / _F32(100.0)}),
+    "geopotential": (
+        "dam",
+        {"m**2 s**-2": None, "dam": lambda d: d / _F32(G * 10.0), "m": lambda d: d / _F32(G)},
+    ),
+    "speed": (
+        None,
+        {
+            "m s**-1": None,
+            "kt": lambda d: d * _F32(1.943844),
+            "mph": lambda d: d * _F32(2.236936),
+            "km/h": lambda d: d * _F32(3.6),
+        },
+    ),
+}
+
+
+def _unit_class(units: Optional[str], var: str) -> Optional[str]:
+    """The conversion class of a field, from its units (and, for geopotential, its name).
+
+    Args:
+        units: Units string from the file (may be ``None``).
+        var: Variable name.
+
+    Returns:
+        ``"K"``, ``"Pa"``, ``"geopotential"`` or ``"speed"``, or ``None`` if no display conversion exists.
+    """
     u = (units or "").strip()
     if u == "K":
-        return "degC", lambda d: d - np.float32(273.15)
+        return "K"
     if u == "Pa":
-        return "hPa", lambda d: d / np.float32(100.0)
-    if u in ("m**2 s**-2", "m2 s-2", "m^2/s^2") and (var.upper().startswith("Z") or var.lower() == "geopotential"):
-        return "dam", lambda d: d / np.float32(G * 10.0)
+        return "Pa"
+    if u in _GEOPOTENTIAL_UNITS and (var.upper().startswith("Z") or var.lower() == "geopotential"):
+        return "geopotential"
+    if u in _SPEED_UNITS:
+        return "speed"
     return None
 
 
-def is_convertible(units: Optional[str], var: str) -> bool:
-    """Whether :func:`convert_units` would change a field.
+def unit_options(units: Optional[str], var: str) -> list[str]:
+    """Display units a field can be shown in.
 
     Args:
         units: The field's units string (may be ``None``).
-        var: The variable name (geopotential is recognized by name).
+        var: Variable name.
 
     Returns:
-        ``False`` for no units or units such as m s-1 that have no display conversion.
+        The native units first, then the alternatives (for example ``["K", "degC", "degF"]``); an empty list if the
+        field has no display conversions.
     """
-    return _conversion(units, var) is not None
+    cls = _unit_class(units, var)
+    return list(_CLASSES[cls][1]) if cls else []
+
+
+def is_convertible(units: Optional[str], var: str) -> bool:
+    """Whether :func:`convert_units` would change a field with these units.
+
+    Args:
+        units: The field's units string (may be ``None``).
+        var: Variable name (geopotential is recognized by name).
+
+    Returns:
+        ``False`` for no units, or units such as m s-1 that have no *default* display conversion.
+    """
+    cls = _unit_class(units, var)
+    return cls is not None and _CLASSES[cls][0] is not None
+
+
+def convert_to(field: Field, var: str, target: str) -> Field:
+    """Convert a field to specific display units.
+
+    Args:
+        field: The field to convert.
+        var: Variable name, used to recognize geopotential.
+        target: One of :func:`unit_options` for this field (the native units return the field unchanged).
+
+    Returns:
+        A new field with converted data and ``units == target``, or ``field`` itself for the native units.
+
+    Raises:
+        ValueError: If ``target`` is not available for this field.
+    """
+    cls = _unit_class(field.units, var)
+    if cls is None:
+        if target == field.units:
+            return field
+        raise ValueError(f"{var!r} has units {field.units!r}, which cannot be converted to {target!r}")
+    table = _CLASSES[cls][1]
+    if target not in table:
+        raise ValueError(f"cannot show {var!r} in {target!r}; available: {list(table)}")
+    func = table[target]
+    if func is None:
+        return field
+    return replace(field, data=func(field.data).astype(np.float32, copy=False), units=target)
 
 
 def convert_units(field: Field, var: str) -> Field:
-    """Convert to common display units: K to degC, Pa to hPa, geopotential (m2 s-2) to dam.
+    """Convert to the default display units: K to degC, Pa to hPa, geopotential (m2 s-2) to dam.
 
     Args:
         field: The field to convert.
         var: The variable name, used to recognize geopotential.
 
     Returns:
-        A new field with converted data and units, or ``field`` itself if there is nothing to convert.
+        A new field with converted data and units, or ``field`` itself if there is no default conversion.
     """
-    plan = _conversion(field.units, var)
-    if plan is None:
-        return field
-    new_units, func = plan
-    return replace(field, data=func(field.data).astype(np.float32, copy=False), units=new_units)
+    cls = _unit_class(field.units, var)
+    default = _CLASSES[cls][0] if cls else None
+    return convert_to(field, var, default) if default else field

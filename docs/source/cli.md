@@ -325,11 +325,12 @@ weather patterns after a few epochs of training.
 ```bash
 credit viewer /path/to/save_dir
 credit viewer /path/to/save_dir --port 8123
+credit viewer /path/to/save_dir --styles my_styles.yaml   # your colormaps, ranges, basemaps
 ```
 
 Starts a local server that serves rollout or realtime output to an interactive
-autumnplot-gl map (pick run, variable, level and forecast hour; animate through
-lead times). See [Forecast Viewer](viewer.md).
+autumnplot-gl map (pick run, shaded and contour variables, level and forecast hour;
+animate through lead times with keyboard shortcuts). See [Forecast Viewer](viewer.md).
 
 **When to use it:** to look through a finished or in-progress forecast without
 writing plotting code. On a remote host, tunnel the port with `ssh -L`.
