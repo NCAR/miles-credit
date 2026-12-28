@@ -37,11 +37,17 @@ _NON_FIELD = {"time", "forecast_hour", "latitude", "longitude", "level", "lat", 
 
 
 class UnknownVariableError(KeyError):
-    """The requested variable is not in the data (a ``KeyError`` subclass so callers may catch either)."""
+    """The requested variable is not in the data.
+
+    A ``KeyError`` subclass, so callers may catch either.
+    """
 
 
 class UnreadableFileError(KeyError):
-    """A data file exists but cannot be read (corrupt, or still being written)."""
+    """A data file exists but cannot be read (corrupt, or still being written).
+
+    A ``KeyError`` subclass so the HTTP layer reports it as a 404 for that hour.
+    """
 
 
 @dataclass
@@ -62,7 +68,11 @@ class Field:
 
     @property
     def bounds(self) -> dict:
-        """Cell-center extent of the grid, ``{lon_min, lon_max, lat_min, lat_max}``."""
+        """Cell-center extent of the grid.
+
+        Returns:
+            ``{lon_min, lon_max, lat_min, lat_max}`` in degrees.
+        """
         return {
             "lon_min": float(self.lon[0]),
             "lon_max": float(self.lon[-1]),
@@ -72,7 +82,14 @@ class Field:
 
 
 def parse_run_init(run: str) -> Optional[pd.Timestamp]:
-    """Parse a run directory name (either layout) into its init time, or ``None``."""
+    """Parse a run directory name (either layout) into its init time.
+
+    Args:
+        run: Directory name, ``YYYYMMDD_HHMMZ`` (gen2 ``credit rollout``) or ``YYYY-MM-DDTHHZ`` (``credit realtime``).
+
+    Returns:
+        The init time, or ``None`` if the name matches neither layout.
+    """
     try:
         if _GEN2_RUN.match(run):
             return pd.Timestamp(run[:-1].replace("_", "T"))
@@ -84,6 +101,11 @@ def parse_run_init(run: str) -> Optional[pd.Timestamp]:
 
 
 def _open(path: Path) -> xr.Dataset:
+    """Open a NetCDF or zarr file lazily as an xarray dataset.
+
+    Args:
+        path: A ``.nc`` file or ``.zarr`` directory.
+    """
     if path.suffix == ".zarr":
         return xr.open_dataset(path, engine="zarr", chunks=None)
     return xr.open_dataset(path)
@@ -168,7 +190,19 @@ def _field_vars(ds: xr.Dataset) -> list[str]:
 
 
 class ForecastStore:
-    """Index and read forecast output under ``root``. Rescans on a miss so realtime runs can grow."""
+    """Index and read forecast output under a root directory.
+
+    The root holds either run directories (``YYYYMMDD_HHMMZ`` or ``YYYY-MM-DDTHHZ``) or, if it has none, data files
+    that count as a single run. The index is rebuilt by :meth:`refresh`; only new or changed files are opened. All
+    index updates and file reads are serialized by an internal lock because the netCDF/HDF5 libraries are not
+    thread-safe, so one store can be shared by the server's worker threads.
+
+    Args:
+        root: Directory to serve. ``~`` is expanded.
+
+    Raises:
+        FileNotFoundError: If ``root`` is not a directory.
+    """
 
     def __init__(self, root):
         self.root = Path(root).expanduser()
@@ -200,7 +234,10 @@ class ForecastStore:
         return {}
 
     def refresh(self) -> None:
-        """Rebuild the file index from disk. Only new or changed files are opened."""
+        """Rebuild the file index from disk.
+
+        Only new or changed files are opened; unchanged files are answered from a cache keyed on modification time and size.
+        """
         with self._lock:
             index: dict[str, dict[int, tuple[Path, int]]] = {}
             seen: set[Path] = set()
@@ -242,6 +279,16 @@ class ForecastStore:
         return times
 
     def _index_run(self, run: str, d: Path, seen: set[Path]) -> dict[int, tuple[Path, int]]:
+        """Index the data files of one run directory.
+
+        Args:
+            run: Run name (its init time comes from the name).
+            d: The run directory.
+            seen: Collects every gen2 file visited, so stale cache entries can be dropped.
+
+        Returns:
+            ``{forecast hour: (file, time index)}``, in ascending hour order.
+        """
         init = parse_run_init(run)
         steps: dict[int, tuple[Path, int]] = {}
         for p in sorted(d.iterdir()):
@@ -259,14 +306,33 @@ class ForecastStore:
 
     # ------------------------------------------------------------------ queries
     def runs(self) -> list[str]:
-        """Run names, newest first."""
+        """Run names, newest first.
+
+        Returns:
+            The run names currently in the index, sorted in descending order.
+        """
         return sorted(self._index, reverse=True)
 
     def forecast_hours(self, run: str) -> list[int]:
-        """Forecast hours available for ``run``, ascending."""
+        """Forecast hours available for a run.
+
+        Args:
+            run: Run name as returned by :meth:`runs`.
+
+        Returns:
+            The forecast hours in ascending order.
+
+        Raises:
+            KeyError: If the run is unknown.
+        """
         return list(self._steps(run))
 
     def _steps(self, run: str) -> dict[int, tuple[Path, int]]:
+        """The index for one run, refreshing once if the run is not known yet.
+
+        Raises:
+            KeyError: If the run is unknown.
+        """
         with self._lock:
             if run not in self._index:
                 self.refresh()
@@ -275,10 +341,22 @@ class ForecastStore:
             return self._index[run]
 
     def variables(self, run: str) -> list[dict]:
-        """Plottable variables for ``run``: ``{name, units, long_name, levels}`` (``levels`` is ``None`` for 2-D).
+        """Plottable variables for a run.
 
-        Read from the first file that opens; unreadable ones (corrupt, or a realtime file still being written)
-        are skipped with a warning.
+        Read from the first file that opens; unreadable files (corrupt, or a realtime file still being written) are
+        skipped with a warning. Variables with a dimension other than ``time``, ``level``, latitude or longitude that is
+        longer than one are not listed.
+
+        Args:
+            run: Run name as returned by :meth:`runs`.
+
+        Returns:
+            One dict per variable with keys ``name``, ``units`` (``None`` if the file has no ``units`` attribute),
+            ``long_name`` and ``levels`` (a list, or ``None`` for a 2-D variable). Empty if no file could be read.
+
+        Raises:
+            KeyError: If the run is unknown.
+            ValueError: If the grid is not a regular latitude/longitude grid (for example curvilinear).
         """
         with self._lock:
             steps = self._steps(run)
@@ -308,8 +386,18 @@ class ForecastStore:
     def get_field(self, run: str, fhr: int, var: str, level=None) -> Field:
         """Read one 2-D field.
 
-        Raises ``KeyError`` for an unknown run/hour/variable/level (``UnreadableFileError`` if the file cannot be
-        opened), and ``ValueError`` if the grid is not a regular (evenly spaced) latitude/longitude grid.
+        Args:
+            run: Run name as returned by :meth:`runs`.
+            fhr: Forecast hour, one of :meth:`forecast_hours`.
+            var: Variable name.
+            level: Level value for a variable with a ``level`` dimension; ignored otherwise.
+
+        Returns:
+            A :class:`Field` oriented south-to-north with longitudes in ``[-180, 180]``.
+
+        Raises:
+            KeyError: For an unknown run, hour, variable or level (``UnreadableFileError`` if the file cannot be opened).
+            ValueError: If the grid is not a regular (evenly spaced) latitude/longitude grid.
         """
         with self._lock:
             steps = self._steps(run)
@@ -330,6 +418,7 @@ class ForecastStore:
     def _read(ds: xr.Dataset, var: str, level, tidx: int) -> Field:
         # Check the grid first: on a curvilinear grid no variable looks plottable, and "unknown variable"
         # would hide the real reason.
+        """Extract one variable/level/time as a normalized :class:`Field` from an open dataset (see :meth:`get_field`)."""
         lat_name, lon_name = _lat_lon_names(ds)
         if var not in _field_vars(ds):
             raise UnknownVariableError(f"unknown variable {var!r}")
@@ -356,6 +445,7 @@ class ForecastStore:
 
 
 def _scalar(v):
+    """Convert a numpy scalar to a plain ``int`` (if it is integral) or ``float``, for JSON."""
     v = v.item() if hasattr(v, "item") else v
     return int(v) if isinstance(v, (int, np.integer)) or float(v).is_integer() else float(v)
 

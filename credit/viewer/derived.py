@@ -49,12 +49,27 @@ DEFAULT_UNITS = {
 
 
 def default_units(name: str) -> Optional[str]:
-    """Fallback units for a variable name, or ``None`` if unknown (see :data:`DEFAULT_UNITS`)."""
+    """Fallback units for a variable name.
+
+    Args:
+        name: Variable name as it appears in the data.
+
+    Returns:
+        The units string from :data:`DEFAULT_UNITS`, or ``None`` if the name is not in the table.
+    """
     return DEFAULT_UNITS.get(name)
 
 
 def fill_default_units(variables: list[dict]) -> list[dict]:
-    """Copies of the ``ForecastStore.variables`` entries with missing units filled from the fallback table."""
+    """Fill missing units from the fallback table.
+
+    Args:
+        variables: Entries as returned by ``ForecastStore.variables``.
+
+    Returns:
+        Copies of the entries with a ``units_inferred`` flag. ``units`` is filled from :data:`DEFAULT_UNITS` only when
+        the file has no ``units`` attribute (``None``); explicit units, even an empty string, are kept.
+    """
     out = []
     for v in variables:
         v = dict(v)
@@ -74,7 +89,15 @@ DERIVED = {
 
 
 def derived_variables(base: list[dict]) -> list[dict]:
-    """Variable entries for derived fields whose inputs all exist with identical levels."""
+    """Variable entries for derived fields whose inputs all exist.
+
+    Args:
+        base: Entries as returned by :func:`fill_default_units`.
+
+    Returns:
+        One entry per derived name in :data:`DERIVED` whose component variables are present with identical levels
+        (the first matching naming pair wins).
+    """
     by_name = {v["name"]: v for v in base}
     out = []
     for name, (long_name, pairs) in DERIVED.items():
@@ -105,7 +128,23 @@ def _with_default_units(f: Field, name: str) -> Field:
 
 
 def get_field(store: ForecastStore, run: str, fhr: int, var: str, level=None) -> Field:
-    """Like ``ForecastStore.get_field`` but also resolves derived names and fills in fallback units."""
+    """Read a field, resolving derived names and filling in fallback units.
+
+    Args:
+        store: The forecast store to read from.
+        run: Run name.
+        fhr: Forecast hour.
+        var: A variable name or a key of :data:`DERIVED` (for example ``wind_speed``).
+        level: Level value for 3-D variables.
+
+    Returns:
+        The field, with units filled from the fallback table if the file has none.
+
+    Raises:
+        KeyError: If the variable (or a complete component pair for a derived one) is not in the data, or the run,
+            hour or level is unknown.
+        ValueError: If the grid is not a regular latitude/longitude grid.
+    """
     if var not in DERIVED:
         return _with_default_units(store.get_field(run, fhr, var, level), var)
     long_name, pairs = DERIVED[var]
@@ -133,12 +172,28 @@ def _conversion(units: Optional[str], var: str):
 
 
 def is_convertible(units: Optional[str], var: str) -> bool:
-    """Whether :func:`convert_units` would change a field with these units (False for e.g. no units or m/s)."""
+    """Whether :func:`convert_units` would change a field.
+
+    Args:
+        units: The field's units string (may be ``None``).
+        var: The variable name (geopotential is recognized by name).
+
+    Returns:
+        ``False`` for no units or units such as m s-1 that have no display conversion.
+    """
     return _conversion(units, var) is not None
 
 
 def convert_units(field: Field, var: str) -> Field:
-    """Convert to common display units: K->degC, Pa->hPa, geopotential (m2 s-2)->dam. Others unchanged."""
+    """Convert to common display units: K to degC, Pa to hPa, geopotential (m2 s-2) to dam.
+
+    Args:
+        field: The field to convert.
+        var: The variable name, used to recognize geopotential.
+
+    Returns:
+        A new field with converted data and units, or ``field`` itself if there is nothing to convert.
+    """
     plan = _conversion(field.units, var)
     if plan is None:
         return field

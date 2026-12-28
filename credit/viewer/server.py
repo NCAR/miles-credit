@@ -30,7 +30,11 @@ _ALLOWED_LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
 
 
 def _host_name(header: str) -> str:
-    """The host part of a ``Host`` header value, without the port (``[::1]:8000`` gives ``[::1]``)."""
+    """The host part of a ``Host`` header value, without the port (``[::1]:8000`` gives ``[::1]``).
+
+    Args:
+        header: Raw header value.
+    """
     header = header.strip().lower()
     if header.startswith("["):
         return header[: header.find("]") + 1]
@@ -38,7 +42,24 @@ def _host_name(header: str) -> str:
 
 
 def create_app(path, static_dir: Optional[Path] = None, host: Optional[str] = None):
-    """Build the app for the forecast output under ``path`` (see :class:`credit.viewer.reader.ForecastStore`)."""
+    """Build the FastAPI app for the forecast output under ``path``.
+
+    Endpoints are ``/api/runs``, ``/api/meta`` and ``/api/field`` (see the module docstring); the static page is
+    mounted at ``/``.
+
+    Args:
+        path: Directory to serve (see :class:`credit.viewer.reader.ForecastStore`).
+        static_dir: Directory holding the page; defaults to the packaged ``static`` folder.
+        host: Address the server will bind to. For a loopback address (``127.0.0.1``, ``localhost``, ``::1``) requests
+            whose ``Host`` header is not a loopback name are rejected with HTTP 400, which blocks browser
+            DNS-rebinding. Any other value, or ``None``, disables the check.
+
+    Returns:
+        The configured ``FastAPI`` application; the store is available as ``app.state.store``.
+
+    Raises:
+        FileNotFoundError: If ``path`` is not a directory.
+    """
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.gzip import GZipMiddleware
     from fastapi.staticfiles import StaticFiles
@@ -56,17 +77,35 @@ def create_app(path, static_dir: Optional[Path] = None, host: Optional[str] = No
 
         @app.middleware("http")
         async def _check_host(request, call_next):
+            """Reject requests whose ``Host`` header is not a loopback name (HTTP 400)."""
             if _host_name(request.headers.get("host", "")) not in _ALLOWED_LOOPBACK_NAMES:
                 return PlainTextResponse("Invalid Host header", status_code=400)
             return await call_next(request)
 
     @app.get("/api/runs")
     def runs():
+        """List the run names, newest first.
+
+        Returns:
+            ``{"runs": [...]}``.
+        """
         store.refresh()
         return {"runs": store.runs()}
 
     @app.get("/api/meta")
     def meta(run: str):
+        """Forecast hours and variables of one run.
+
+        Args:
+            run: Run name from ``/api/runs``.
+
+        Returns:
+            ``{run, forecast_hours, variables}``; each variable has ``name``, ``units``, ``units_inferred``,
+            ``long_name`` and ``levels``, and derived variables such as ``wind_speed`` are included.
+
+        Raises:
+            HTTPException: 404 for an unknown run, 422 for an unsupported grid.
+        """
         try:
             store.refresh()
             base = derived.fill_default_units(store.variables(run))
@@ -88,6 +127,24 @@ def create_app(path, static_dir: Optional[Path] = None, host: Optional[str] = No
         level: Optional[float] = None,
         convert: bool = False,
     ):
+        """One 2-D field as base64 little-endian float32.
+
+        Args:
+            run: Run name.
+            fhr: Forecast hour.
+            var: Variable name (or a derived name such as ``wind_speed``).
+            level: Level value, required for 3-D variables.
+            convert: Convert to display units (K to degC, Pa to hPa, geopotential to dam) where possible.
+
+        Returns:
+            ``data`` (base64), ``dtype``, ``shape`` (``[n_lat, n_lon]``, south-to-north rows), ``bounds``, ``units``,
+            ``units_inferred``, ``convertible`` (whether ``convert`` would change this field), ``long_name`` and the
+            finite ``min``/``max``.
+
+        Raises:
+            HTTPException: 404 for an unknown run, hour, variable or level, or an unreadable file; 422 for an
+                unsupported grid.
+        """
         try:
             f = derived.get_field(store, run, fhr, var, level)
         except KeyError as e:

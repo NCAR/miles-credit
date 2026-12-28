@@ -7,6 +7,14 @@ logger = logging.getLogger(__name__)
 
 
 def _viewer(args) -> None:
+    """Run ``credit viewer``: build the app and serve it with uvicorn.
+
+    Args:
+        args: Parsed arguments with ``path`` (directory to serve), ``host`` and ``port``.
+
+    Raises:
+        SystemExit: If fastapi/uvicorn are not installed or ``path`` does not exist.
+    """
     try:
         import uvicorn
 
