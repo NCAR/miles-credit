@@ -93,7 +93,7 @@
   #timebar .runbox { border:1px solid var(--line); border-radius:8px; padding:3px 8px 4px; background:var(--field); }
   #timebar .runbox span { display:block; font-size:10px; letter-spacing:.7px; text-transform:uppercase; opacity:.8; }
   #timebar .runbox select { border:none; padding:0; width:180px; font-weight:700; background:transparent; }
-  #timebar .speed { width:76px; }
+  #timebar .speed { min-width:52px; font-weight:700; }
   #timebar button { min-width:34px; }
   #slider { flex:1 1 240px; min-width:160px; padding-bottom:14px; position:relative; }
   #fhr { width:100%; margin:0; accent-color:var(--accent); display:block; }
@@ -142,9 +142,7 @@
     <button id="next" title="Next hour (&rarr;)" aria-label="Next hour">&#9654;&#65038;</button>
     <button id="last" title="Last hour (End)" aria-label="Last hour">&#9197;</button>
   </div>
-  <div class="grp"><select id="speed" class="speed" title="Animation speed ( [ and ] )" aria-label="Animation speed">
-    <option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
-    <option value="2">2&times;</option><option value="4">4&times;</option></select></div>
+  <div class="grp"><button id="speed" class="speed" title="Animation speed: click to cycle, or use [ and ]" aria-label="Animation speed">1&times;</button></div>
   <div id="slider"><input id="fhr" type="range" min="0" max="0" step="1" value="0" aria-label="Forecast hour"><div id="ticks" aria-hidden="true"></div></div>
   <label id="preload" title="Download every forecast hour of the selected layers into the browser so playback is smooth"><input id="preloadChk" type="checkbox"> <span id="preloadTxt">Preload run</span></label>
 </div>
@@ -165,6 +163,7 @@
     <label for="opacity">Fill opacity</label>
     <input id="opacity" type="range" min="10" max="100" value="80" aria-label="Fill opacity">
     <h3>Map overlays</h3>
+    <label class="chk"><input id="bdCoast" type="checkbox"> Coastlines and country borders</label>
     <label class="chk"><input id="bdStates" type="checkbox"> States and provinces</label>
     <details id="about">
       <summary>About and acknowledgment</summary>
@@ -208,7 +207,7 @@
 const $ = id => document.getElementById(id);
 const el = { run:$("run"), levelSel:$("levelSel"), levelLabel:$("levelLabel"), fhr:$("fhr"), play:$("play"), speed:$("speed"),
              valid:$("vtext"), dot:$("dot"), ticks:$("ticks"), opacity:$("opacity"), preload:$("preloadChk"), preloadTxt:$("preloadTxt"),
-             bdStates:$("bdStates"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
+             bdStates:$("bdStates"), bdCoast:$("bdCoast"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
              layers:$("layers"), settings:$("settings"), help:$("help") };
 
 function setBusy(b) { state.busy = b; el.dot.classList.toggle("busy", b); }
@@ -228,7 +227,7 @@ function freshPrefs(p) {
   p = p || {};
   return { basemap:p.basemap || null, opacity:Number(p.opacity) || 80, speed:Number(p.speed) || 1,
            theme:["light", "dark", "system"].includes(p.theme) ? p.theme : "light", preload:p.preload === true,
-           states:p.states !== false,
+           states:p.states !== false, coast:p.coast !== false,
            colormaps:p.colormaps || {}, units:p.units || {}, lineColors:p.lineColors || {}, intervals:p.intervals || {} };
 }
 
@@ -238,7 +237,13 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 const LINE_COLORS = [["Space", "#011837"], ["NCAR Blue", "#0057C2"], ["Orange", "#FAA119"], ["Yellow", "#FFDD31"], ["White", "#FFFFFF"], ["Light Blue", "#42C0FF"]];
-const STATES_URL = "https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_50m_admin_1_states_provinces_lines.geojson";
+const NE = "https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/";
+// Overlay id -> [preference key, data URL, line width, light color, dark color]; drawn in this order, above the fields.
+const OVERLAYS = {
+  "bd-states":  ["states", NE + "ne_50m_admin_1_states_provinces_lines.geojson", 0.8, "#6b7686", "#aab2bf"],
+  "bd-borders": ["coast", NE + "ne_50m_admin_0_boundary_lines_land.geojson", 1.3, "#2d3748", "#e2e6ed"],
+  "bd-coast":   ["coast", NE + "ne_50m_coastline.geojson", 1.1, "#2d3748", "#e2e6ed"],
+};
 const state = { pending:null, preloadReq:0, preloadKey:"", styles:null, meta:null, hours:[], hourIdx:0, level:null, fillName:null, lineNames:[], runs:[],
                 req:0, metaReq:0, busy:false, timer:null, cache:new Map(), current:null, layerIds:[],
                 styleOk:false, basemap:null, prefs:freshPrefs(loadPrefs()) };
@@ -309,20 +314,22 @@ function applyBasemap(id, remember) {
   map.setStyle(basemapStyle(id));
 }
 
-// State and province lines (Natural Earth, from jsDelivr) drawn above the fields. setStyle() drops sources and
-// layers, so this runs again after every style.load; moveLayer keeps the lines on top of freshly drawn fields.
+// Coastlines, country borders and state/province lines (Natural Earth, from jsDelivr) drawn above the fields: the
+// basemap's own lines sit under the shaded fill and are hidden by it. setStyle() drops sources and layers, so this
+// runs again after every style.load; moveLayer keeps the lines on top of freshly drawn fields.
 function syncBoundaries() {
   if (!map || !state.styleOk) return;
   const dark = /dark/.test(state.basemap || "");
-  if (state.prefs.states) {
-    if (!map.getSource("bd-states")) map.addSource("bd-states", { type:"geojson", data:STATES_URL });
-    if (!map.getLayer("bd-states")) {
-      map.addLayer({ id:"bd-states", type:"line", source:"bd-states", paint:{ "line-width":0.9, "line-opacity":0.85, "line-color":"#4a5568" } });
+  for (const id of Object.keys(OVERLAYS)) {
+    const [pref, url, width, light, night] = OVERLAYS[id];
+    if (state.prefs[pref]) {
+      if (!map.getSource(id)) map.addSource(id, { type:"geojson", data:url });
+      if (!map.getLayer(id)) map.addLayer({ id, type:"line", source:id, paint:{ "line-width":width, "line-opacity":0.85, "line-color":light } });
+      map.setPaintProperty(id, "line-color", dark ? night : light);
+      map.moveLayer(id);
+    } else if (map.getLayer(id)) {
+      map.removeLayer(id);
     }
-    map.setPaintProperty("bd-states", "line-color", dark ? "#c8ccd4" : "#4a5568");
-    map.moveLayer("bd-states");
-  } else if (map.getLayer("bd-states")) {
-    map.removeLayer("bd-states");
   }
 }
 
@@ -641,13 +648,13 @@ function startPlay() {
   }, 800 / state.prefs.speed);
 }
 function togglePlay() { if (state.timer) stopPlay(); else startPlay(); }
-function setSpeed(x) {
-  const opts = Array.from(el.speed.options).map(o => Number(o.value));
-  const cur = Math.max(0, Math.min(opts.length - 1, x));
-  state.prefs.speed = opts[cur]; el.speed.value = String(opts[cur]); savePrefs();
+const SPEEDS = [0.5, 1, 2, 4];
+function showSpeed() { el.speed.textContent = state.prefs.speed + "×"; }
+function setSpeed(i) {                           // i is an index into SPEEDS
+  state.prefs.speed = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i))]; savePrefs(); showSpeed();
   if (state.timer) startPlay();
 }
-function stepSpeed(d) { setSpeed(Array.from(el.speed.options).findIndex(o => Number(o.value) === state.prefs.speed) + d); }
+function stepSpeed(d) { setSpeed(SPEEDS.indexOf(state.prefs.speed) + d); }
 function stepRun(d) {                             // runs are listed newest first: +1 is an earlier run
   const i = el.run.selectedIndex + d;
   if (i < 0 || i >= el.run.options.length) return;
@@ -790,7 +797,7 @@ function buildSettings() {
   const reset = document.createElement("button"); reset.textContent = "Reset to defaults";
   reset.addEventListener("click", () => {
     state.prefs = freshPrefs({ basemap:state.prefs.basemap }); savePrefs(); buildSettings(); render();
-    el.speed.value = "1"; el.opacity.value = String(state.prefs.opacity); el.preload.checked = false; el.bdStates.checked = true;
+    showSpeed(); el.opacity.value = String(state.prefs.opacity); el.preload.checked = false; el.bdStates.checked = true; el.bdCoast.checked = true;
     applyTheme(); syncBoundaries();
   });
   const close = document.createElement("button"); close.className = "primary"; close.textContent = "Close";
@@ -853,10 +860,11 @@ $("prev").addEventListener("click", () => setHour(state.hourIdx - 1));
 $("next").addEventListener("click", () => setHour(state.hourIdx + 1));
 $("first").addEventListener("click", () => setHour(0));
 $("last").addEventListener("click", () => setHour(state.hours.length - 1));
-el.speed.addEventListener("change", () => setSpeed(Array.from(el.speed.options).findIndex(o => o.value === el.speed.value)));
+el.speed.addEventListener("click", () => setSpeed((SPEEDS.indexOf(state.prefs.speed) + 1) % SPEEDS.length));   // cycles, wrapping
 $("layersBtn").addEventListener("click", () => { el.layers.hidden = !el.layers.hidden; });
 $("layersHide").addEventListener("click", () => { el.layers.hidden = true; });
 el.opacity.addEventListener("change", () => { state.prefs.opacity = Number(el.opacity.value); savePrefs(); if (state.current) drawAll(state.current); });
+el.bdCoast.addEventListener("change", () => { state.prefs.coast = el.bdCoast.checked; savePrefs(); syncBoundaries(); });
 el.bdStates.addEventListener("change", () => { state.prefs.states = el.bdStates.checked; savePrefs(); syncBoundaries(); });
 el.preload.addEventListener("change", () => { state.prefs.preload = el.preload.checked; savePrefs(); state.preloadKey = ""; preloadRun(); });
 el.copy.addEventListener("click", async () => {
@@ -900,9 +908,9 @@ if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) el.lay
     state.pending = readUrlState();
     el.opacity.value = String(state.prefs.opacity);
     el.preload.checked = state.prefs.preload;
-    el.bdStates.checked = state.prefs.states;
-    el.speed.value = String(state.prefs.speed);
-    if (el.speed.value !== String(state.prefs.speed)) { state.prefs.speed = 1; el.speed.value = "1"; }
+    el.bdStates.checked = state.prefs.states; el.bdCoast.checked = state.prefs.coast;
+    if (!SPEEDS.includes(state.prefs.speed)) state.prefs.speed = 1;
+    showSpeed();
     initMap();
     await loadRuns();
   } catch (e) { setStatus(String(e.message || e), true); }

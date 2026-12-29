@@ -87,7 +87,7 @@ queue instead of running in parallel.
 - **Layers:** variables are grouped by type (Temperature, Pressure, Wind, ...). Pick one shaded variable (*Fill*,
   shown with its colormap) and any number of contour overlays (*Lines*, shown with their line color). A level
   selector appears when a selected variable has levels, the list can be filtered by name, and *Hide* closes the
-  panel. The panel also holds the fill opacity slider and a **States and provinces** overlay (Natural Earth lines
+  panel. The panel also holds the fill opacity slider and **Coastlines and country borders** and **States and provinces** overlays (Natural Earth lines
   from jsDelivr, drawn above the fields).
 - **Copy link / URL:** the address bar holds the view: `?run=...&fh=...&fill=...&lines=a,b&level=...` plus the map
   position in the hash. *Copy link* copies it. A link only applies what exists on the server it is opened on:
@@ -98,8 +98,9 @@ queue instead of running in parallel.
   `Home`/`End` jump to the first or last hour, `Shift`+`←`/`→` change the model run, `[`/`]` change the speed.
 - **Settings (gear button):** basemap, theme, and per layer the colormap, units, line color and contour
   interval. Choices are remembered in this browser (`localStorage`); *Reset to defaults* clears them.
-- **Basemaps:** Carto Positron, Dark Matter and Voyager, OpenFreeMap Liberty and Bright, and a Plain background
-  that needs no internet. If the chosen basemap does not load within 10 seconds the page switches to Plain.
+- **Basemaps:** Carto Positron, Dark Matter and Voyager, OpenFreeMap Liberty and Bright, Terrain (Esri
+  Shaded Relief), Topographic (OpenTopoMap), and a Plain background that needs no internet. Switch in Settings.
+  The fill hides much of the relief at the default opacity; lower the fill opacity to see it. If the chosen basemap does not load within 10 seconds the page switches to Plain.
 
 ## Display defaults (colormaps, ranges, contours, basemaps)
 

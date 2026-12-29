@@ -833,5 +833,5 @@ def test_page_has_time_bar_above_map_and_share_controls(client):
     """The time bar sits between the header and the map, and the page offers Copy link, Preload and overlays."""
     html = client.get("/").text
     assert html.index("</header>") < html.index('id="timebar"') < html.index("<main>")
-    for marker in ('id="copyBtn"', 'id="preloadChk"', 'id="bdStates"', 'id="opacity"', "ScaleControl"):
+    for marker in ('id="copyBtn"', 'id="preloadChk"', 'id="bdStates"', 'id="bdCoast"', 'id="opacity"', "ScaleControl"):
         assert marker in html, marker

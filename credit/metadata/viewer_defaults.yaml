@@ -99,6 +99,32 @@ basemaps:
   openfreemap_bright:
     label: Bright (OpenFreeMap Bright)
     style: https://tiles.openfreemap.org/styles/bright
+  terrain:
+    label: Terrain (Esri Shaded Relief)
+    style:
+      version: 8
+      sources:
+        relief:
+          type: raster
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}"]
+          tileSize: 256
+          maxzoom: 13
+          attribution: "Tiles © Esri, Source: Esri"
+      layers:
+        - {id: relief, type: raster, source: relief}
+  topo:
+    label: Topographic (OpenTopoMap)
+    style:
+      version: 8
+      sources:
+        topo:
+          type: raster
+          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"]
+          tileSize: 256
+          maxzoom: 17
+          attribution: "Map data © OpenStreetMap contributors, SRTM | Style © OpenTopoMap (CC-BY-SA)"
+      layers:
+        - {id: topo, type: raster, source: topo}
   plain:
     label: Plain (no map tiles, works offline)
     style:
