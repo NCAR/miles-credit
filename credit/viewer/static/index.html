@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CREDIT Viewer</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="img/favicon.svg">
+<link rel="icon" type="image/png" sizes="64x64" href="img/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;700&display=swap">
@@ -163,6 +164,8 @@
     <label for="opacity">Fill opacity</label>
     <input id="opacity" type="range" min="10" max="100" value="80" aria-label="Fill opacity">
     <h3>Map overlays</h3>
+    <label for="basemapSel">Basemap</label>
+    <select id="basemapSel" aria-label="Basemap"></select>
     <label class="chk"><input id="bdCoast" type="checkbox"> Coastlines and country borders</label>
     <label class="chk"><input id="bdStates" type="checkbox"> States and provinces</label>
     <details id="about">
@@ -207,7 +210,7 @@
 const $ = id => document.getElementById(id);
 const el = { run:$("run"), levelSel:$("levelSel"), levelLabel:$("levelLabel"), fhr:$("fhr"), play:$("play"), speed:$("speed"),
              valid:$("vtext"), dot:$("dot"), ticks:$("ticks"), opacity:$("opacity"), preload:$("preloadChk"), preloadTxt:$("preloadTxt"),
-             bdStates:$("bdStates"), bdCoast:$("bdCoast"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
+             bdStates:$("bdStates"), bdCoast:$("bdCoast"), basemapSel:$("basemapSel"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
              layers:$("layers"), settings:$("settings"), help:$("help") };
 
 function setBusy(b) { state.busy = b; el.dot.classList.toggle("busy", b); }
@@ -308,6 +311,7 @@ function whenStyle() {
 function applyBasemap(id, remember) {
   if (!state.styles.basemaps[id]) return;
   state.basemap = id;
+  el.basemapSel.value = id;
   if (remember) { state.prefs.basemap = id; savePrefs(); }
   state.styleOk = false;
   state.layerIds = [];                           // setStyle drops our custom layers; style.load redraws them
@@ -864,6 +868,7 @@ el.speed.addEventListener("click", () => setSpeed((SPEEDS.indexOf(state.prefs.sp
 $("layersBtn").addEventListener("click", () => { el.layers.hidden = !el.layers.hidden; });
 $("layersHide").addEventListener("click", () => { el.layers.hidden = true; });
 el.opacity.addEventListener("change", () => { state.prefs.opacity = Number(el.opacity.value); savePrefs(); if (state.current) drawAll(state.current); });
+el.basemapSel.addEventListener("change", () => { applyBasemap(el.basemapSel.value, true); if (!el.settings.hidden) buildSettings(); });
 el.bdCoast.addEventListener("change", () => { state.prefs.coast = el.bdCoast.checked; savePrefs(); syncBoundaries(); });
 el.bdStates.addEventListener("change", () => { state.prefs.states = el.bdStates.checked; savePrefs(); syncBoundaries(); });
 el.preload.addEventListener("change", () => { state.prefs.preload = el.preload.checked; savePrefs(); state.preloadKey = ""; preloadRun(); });
@@ -905,6 +910,7 @@ if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) el.lay
 (async function init() {
   try {
     state.styles = await getJSON("api/styles");
+    fill(el.basemapSel, Object.keys(state.styles.basemaps), id => state.styles.basemaps[id].label);
     state.pending = readUrlState();
     el.opacity.value = String(state.prefs.opacity);
     el.preload.checked = state.prefs.preload;
@@ -912,6 +918,7 @@ if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) el.lay
     if (!SPEEDS.includes(state.prefs.speed)) state.prefs.speed = 1;
     showSpeed();
     initMap();
+    el.basemapSel.value = state.basemap;
     await loadRuns();
   } catch (e) { setStatus(String(e.message || e), true); }
 })();

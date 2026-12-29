@@ -99,7 +99,7 @@ queue instead of running in parallel.
 - **Settings (gear button):** basemap, theme, and per layer the colormap, units, line color and contour
   interval. Choices are remembered in this browser (`localStorage`); *Reset to defaults* clears them.
 - **Basemaps:** Carto Positron, Dark Matter and Voyager, OpenFreeMap Liberty and Bright, Terrain (Esri
-  Shaded Relief), Topographic (OpenTopoMap), and a Plain background that needs no internet. Switch in Settings.
+  Shaded Relief), Topographic (OpenTopoMap), and a Plain background that needs no internet. Switch in the layers panel or in Settings.
   The fill hides much of the relief at the default opacity; lower the fill opacity to see it. If the chosen basemap does not load within 10 seconds the page switches to Plain.
 
 ## Display defaults (colormaps, ranges, contours, basemaps)
