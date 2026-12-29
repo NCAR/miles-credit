@@ -74,17 +74,29 @@ queue instead of running in parallel.
 
 ## Using the page
 
-- **Header:** the NSF NCAR logo and "CREDIT Viewer", plus buttons for the layer list, settings and shortcuts. The
-  page follows the NSF NCAR brand guide (Poppins, with Helvetica as the fallback, and the NSF NCAR blues); it
-  switches to a dark theme when your system does.
-- **Layers:** pick one shaded variable (*Fill*) and any number of contour overlays (*Lines*). A level selector
-  appears when a selected variable has levels. The list can be filtered by name.
-- **Time bar:** choose the model run, step or play through the forecast hours, set the animation speed, and drag
-  the hour slider. The valid time and the run's init time are shown next to the slider (valid time needs a
-  run directory name that carries the init time).
+- **Header:** the NSF NCAR logo (on a white chip) and "CREDIT Viewer", plus **Copy link**, **Shortcuts**,
+  **Settings** and **Layers** buttons. The page follows the NSF NCAR brand guide (Poppins, with Helvetica as the
+  fallback, and the NSF NCAR blues). It uses the light theme by default; Settings can switch to dark or follow your
+  system.
+- **Time bar** (under the header): choose the model run, see the forecast hour (`F06`) with its valid time and a
+  green/orange ready/loading dot, step or play through the hours, set the animation speed, and drag the hour slider
+  (labelled in forecast hours). The valid time needs a run directory name that carries the init time.
+- **Preload run:** tick it to download every forecast hour of the selected layers into the browser so playback is
+  smooth. It starts at the current hour and stops at the browser cache limit (200 MB), saying so when it does.
+  Changing the selection restarts it.
+- **Layers:** variables are grouped by type (Temperature, Pressure, Wind, ...). Pick one shaded variable (*Fill*,
+  shown with its colormap) and any number of contour overlays (*Lines*, shown with their line color). A level
+  selector appears when a selected variable has levels, the list can be filtered by name, and *Hide* closes the
+  panel. The panel also holds the fill opacity slider and a **States and provinces** overlay (Natural Earth lines
+  from jsDelivr, drawn above the fields).
+- **Copy link / URL:** the address bar holds the view: `?run=...&fh=...&fill=...&lines=a,b&level=...` plus the map
+  position in the hash. *Copy link* copies it. A link only applies what exists on the server it is opened on:
+  unknown runs, hours and variables are ignored.
+- **Map:** scale bars (miles and kilometres) at the lower right, and a legend with round tick values at the lower
+  left.
 - **Keyboard shortcuts** (press `?` in the page): `←`/`→` or `,`/`.` step the hour, `Space` plays or pauses,
   `Home`/`End` jump to the first or last hour, `Shift`+`←`/`→` change the model run, `[`/`]` change the speed.
-- **Settings (gear button):** basemap, fill opacity, and per layer the colormap, units, line color and contour
+- **Settings (gear button):** basemap, theme, and per layer the colormap, units, line color and contour
   interval. Choices are remembered in this browser (`localStorage`); *Reset to defaults* clears them.
 - **Basemaps:** Carto Positron, Dark Matter and Voyager, OpenFreeMap Liberty and Bright, and a Plain background
   that needs no internet. If the chosen basemap does not load within 10 seconds the page switches to Plain.
@@ -174,5 +186,5 @@ basemap, list it under `basemaps:` in a `--styles` file (see above).
 
 The page carries the NSF NCAR logo (used as supplied; it has to stay locked up with the NSF mark) and the required
 NSF acknowledgment statement, under *About and acknowledgment* in the layer panel. Please keep both when you
-adapt the page. The logo file is `credit/viewer/static/img/NSF-NCAR_Logo_Color-White_RGB.png`; per the NSF NCAR
+adapt the page. The logo file is `credit/viewer/static/img/NSF-NCAR_Logo_Color_RGB.png`; per the NSF NCAR
 brand guide it goes on Dark Blue or Space backgrounds, never on NCAR Blue.

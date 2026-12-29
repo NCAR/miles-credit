@@ -822,8 +822,16 @@ def test_page_assets_are_served_and_branded(client):
     html = client.get("/").text
     for src in re.findall(r'(?:src|href)="((?!https?:|data:|#)[^"]+)"', html):
         assert client.get("/" + src).status_code == 200, src
-    assert "NSF-NCAR_Logo_Color-White_RGB.png" in html and "NSF NCAR, operated by UCAR" in html
+    assert "NSF-NCAR_Logo_Color_RGB.png" in html and "NSF NCAR, operated by UCAR" in html
     assert "managed by the University Corporation for Atmospheric Research" in " ".join(
         html.split()
     )  # required NSF statement
     assert "NSF-NCAR" not in html.replace("NSF-NCAR_Logo", "")  # naming: "NSF NCAR", never "NSF-NCAR"
+
+
+def test_page_has_time_bar_above_map_and_share_controls(client):
+    """The time bar sits between the header and the map, and the page offers Copy link, Preload and overlays."""
+    html = client.get("/").text
+    assert html.index("</header>") < html.index('id="timebar"') < html.index("<main>")
+    for marker in ('id="copyBtn"', 'id="preloadChk"', 'id="bdStates"', 'id="opacity"', "ScaleControl"):
+        assert marker in html, marker

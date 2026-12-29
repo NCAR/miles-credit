@@ -18,10 +18,10 @@
     --bg:#FFFFFF; --fg:#00357A; --panel:#FFFFFFF2; --line:#D6D4CF; --bar:#F1F0EE; --field:#FFFFFF;
     --accent:#0057C2; --accent-fg:#FFFFFF; --focus:#FAA119; --err:#B3261E;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#011837; --fg:#F1F0EE; --panel:#011837F2; --line:#00357A; --bar:#011837; --field:#0A2A57;
-            --accent:#42C0FF; --accent-fg:#011837; --focus:#FFDD31; --err:#FF8A80; }
-  }
+  /* Light is the default (as in the NSF NCAR web style); the theme setting can switch to dark or follow the system. */
+  :root[data-theme="dark"] { --bg:#011837; --fg:#F1F0EE; --panel:#011837F2; --line:#00357A; --bar:#011837; --field:#0A2A57;
+            --accent:#42C0FF; --accent-fg:#011837; --focus:#FFDD31; --err:#FF8A80; --head:#42C0FF; }
+  :root { --head:#0057C2; --ok:#2E9E4F; --busy:#FAA119; }
   * { box-sizing:border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
     font:14px/1.45 Poppins, Helvetica, Arial, sans-serif; }
@@ -30,11 +30,13 @@
   :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 
   header { flex:none; display:flex; align-items:center; gap:14px; height:60px; padding:0 14px; background:var(--dark-blue); color:#fff; }
-  header img { height:40px; width:auto; display:block; }
-  header h1 { margin:0; font-size:20px; font-weight:700; letter-spacing:.2px; }
+  header .logo { background:#fff; border-radius:6px; padding:4px 10px; display:flex; align-items:center; }
+  header .logo img { height:34px; width:auto; display:block; }
+  header h1 { margin:0; font-size:21px; font-weight:700; letter-spacing:.2px; }
   header .sp { flex:1; }
   header button { color:#fff; background:transparent; border:1px solid #ffffff66; width:auto; padding:5px 11px; }
   header button:hover { background:#ffffff22; }
+  header button.round { width:28px; height:28px; padding:0; border-radius:50%; font-weight:700; line-height:1; }
 
   main { position:relative; flex:1; min-height:0; }
   #map { position:absolute; inset:0; }
@@ -51,37 +53,58 @@
     padding:12px; overflow:auto; backdrop-filter:blur(4px); }
   #layers { top:12px; left:12px; width:min(320px, calc(100vw - 24px)); max-height:calc(100% - 24px); }
   #settings { top:12px; right:12px; width:min(340px, calc(100vw - 24px)); max-height:calc(100% - 24px); }
-  .panel h2 { font-size:15px; margin:0 0 6px; }
+  .panel h2 { font-size:15px; margin:0; }
   .panel h3 { font-size:12px; margin:14px 0 2px; text-transform:uppercase; letter-spacing:.6px; }
+  .panel .phead { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+  .linkbtn { background:none; border:none; color:var(--head); padding:2px 4px; font-size:12px; text-decoration:underline; }
+  #vars h4 { margin:12px 0 2px; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.7px; color:var(--head); }
+  .sw { display:inline-block; width:22px; height:6px; border-radius:3px; margin-right:6px; vertical-align:middle; background:var(--line); }
+  .sw.line { height:0; border-top:3px solid; background:none; border-radius:0; }
   .row { display:flex; gap:6px; align-items:center; }
   #vars { margin-top:4px; max-height:42vh; overflow:auto; border-top:1px solid var(--line); }
-  .var { display:grid; grid-template-columns:22px 22px 1fr; gap:4px; align-items:center; padding:3px 0; border-bottom:1px solid var(--line); }
+  .var { display:grid; grid-template-columns:36px 36px 1fr; gap:4px; align-items:center; padding:3px 0; border-bottom:1px solid var(--line); }
   .var .vn { font-weight:700; overflow-wrap:anywhere; }
   .var .ln { grid-column:3; font-size:12px; opacity:.85; overflow-wrap:anywhere; }
-  .varhead { display:grid; grid-template-columns:22px 22px 1fr; gap:4px; font-size:11px; font-weight:700; margin-top:10px; }
+  .varhead { display:grid; grid-template-columns:36px 36px 1fr; gap:4px; font-size:11px; font-weight:700; margin-top:10px; text-align:center; }
+  .varhead span:last-child { text-align:left; }
+  .var input { justify-self:center; margin:0; }
   .hint { font-size:12px; opacity:.85; margin:4px 0 0; }
+  label.chk { display:flex; align-items:center; gap:6px; font-weight:400; font-size:13px; margin:6px 0 0; }
+  #opacity { width:100%; accent-color:var(--accent); }
   details { margin-top:12px; font-size:11px; }
   details summary { cursor:pointer; font-weight:700; }
 
-  #legend { position:absolute; left:12px; bottom:16px; z-index:2; padding:8px 10px; background:var(--panel); border:1px solid var(--line);
-    border-radius:8px; max-width:calc(100vw - 24px); min-width:200px; }
+  #legend { position:absolute; left:12px; bottom:16px; z-index:2; padding:8px 12px 6px; background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; max-width:calc(100vw - 24px); min-width:250px; }
   #legend .title { font-size:12px; font-weight:700; margin-bottom:4px; }
   #legend .bar { display:flex; height:12px; }
   #legend .bar span { flex:1; }
-  #legend .ticks { display:flex; justify-content:space-between; font-size:11px; margin-top:2px; gap:12px; }
+  #legend .ticks { position:relative; height:16px; font-size:11px; margin:2px 0 0; }
+  #legend .ticks span { position:absolute; transform:translateX(-50%); white-space:nowrap; }
   #legend .line { display:flex; align-items:center; gap:6px; font-size:11px; margin-top:5px; }
   #legend .line i { display:inline-block; width:22px; height:0; border-top:3px solid; }
 
-  #timebar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 14px; background:var(--bar); border-top:1px solid var(--line); }
+  #timebar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:8px 14px; background:var(--bar); border-bottom:1px solid var(--line); }
   #timebar .grp { display:flex; align-items:center; gap:4px; }
-  #timebar .runsel { width:210px; }
-  #timebar .speed { width:84px; }
+  #timebar .runbox { border:1px solid var(--line); border-radius:8px; padding:3px 8px 4px; background:var(--field); }
+  #timebar .runbox span { display:block; font-size:10px; letter-spacing:.7px; text-transform:uppercase; opacity:.8; }
+  #timebar .runbox select { border:none; padding:0; width:180px; font-weight:700; background:transparent; }
+  #timebar .speed { width:76px; }
   #timebar button { min-width:34px; }
-  #fhr { flex:1 1 220px; min-width:140px; accent-color:var(--accent); }
-  #valid { font-weight:700; min-width:230px; }
+  #slider { flex:1 1 240px; min-width:160px; padding-bottom:14px; position:relative; }
+  #fhr { width:100%; margin:0; accent-color:var(--accent); display:block; }
+  #ticks { position:absolute; left:8px; right:8px; top:20px; height:14px; font-size:11px; }
+  #ticks span { position:absolute; transform:translateX(-50%); }
+  #valid { display:flex; align-items:center; gap:8px; min-width:290px; }
+  #valid b { font-size:17px; color:var(--head); }
   #valid small { display:block; font-weight:400; font-size:11px; opacity:.85; }
-  #status { flex:1 1 100%; font-size:12px; min-height:1.3em; }
+  #dot { width:10px; height:10px; border-radius:50%; background:var(--ok); flex:none; }
+  #dot.busy { background:var(--busy); animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.35; } }
+  #preload { display:flex; align-items:center; gap:6px; font-size:12px; margin:0; font-weight:400; white-space:nowrap; }
+  #statusbar { flex:none; padding:3px 14px; background:var(--bar); border-top:1px solid var(--line); font-size:12px; min-height:24px; }
   #status.err { color:var(--err); }
+  .maplibregl-ctrl-scale { background:#ffffffcc; }
 
   #help { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:#011837B3; }
   #help .box { background:var(--bg); color:var(--fg); border-radius:12px; padding:18px 22px; max-width:440px; width:calc(100vw - 32px); }
@@ -90,24 +113,43 @@
   #help td { padding:3px 6px; border-bottom:1px solid var(--line); }
   kbd { font:12px Poppins, Helvetica, Arial, sans-serif; background:var(--bar); border:1px solid var(--line); border-radius:4px; padding:1px 6px; }
 
-  @media (max-width: 640px) { header h1 { font-size:16px; } header img { height:32px; } #valid { min-width:0; } #timebar .runsel { width:100%; } }
+  @media (max-width: 640px) { header h1 { font-size:16px; } header .logo img { height:26px; } #valid { min-width:0; } #timebar .runbox select { width:100%; } }
 </style>
 </head>
 <body>
 <header>
-  <img src="img/NSF-NCAR_Logo_Color-White_RGB.png" alt="NSF NCAR, operated by UCAR">
+  <span class="logo"><img src="img/NSF-NCAR_Logo_Color_RGB.png" alt="NSF NCAR, operated by UCAR"></span>
   <h1>CREDIT Viewer</h1>
+  <button id="helpBtn" class="round" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
   <span class="sp"></span>
+  <button id="copyBtn" title="Copy a link to this view (run, hour, layers and map position)">Copy link</button>
+  <button id="helpBtn2" title="Keyboard shortcuts (?)">Shortcuts</button>
+  <button id="gearBtn" aria-controls="settings" title="Colormaps, units, basemap and theme">&#9881; Settings</button>
   <button id="layersBtn" aria-controls="layers" title="Show or hide the layer list">Layers</button>
-  <button id="gearBtn" aria-controls="settings" title="Colormaps, units and basemap">&#9881; Settings</button>
-  <button id="helpBtn" title="Keyboard shortcuts (?)">?</button>
 </header>
+
+<div id="timebar">
+  <div class="runbox"><span>Model run</span><select id="run" aria-label="Model run"></select></div>
+  <div id="valid"><span id="dot" title="Green: ready. Orange: loading."></span><div id="vtext"></div></div>
+  <div class="grp">
+    <button id="first" title="First hour (Home)" aria-label="First hour">&#9198;</button>
+    <button id="prev" title="Previous hour (&larr;)" aria-label="Previous hour">&#9664;</button>
+    <button id="play" class="primary" title="Play / pause (Space)" aria-label="Play or pause">&#9654;</button>
+    <button id="next" title="Next hour (&rarr;)" aria-label="Next hour">&#9654;&#65038;</button>
+    <button id="last" title="Last hour (End)" aria-label="Last hour">&#9197;</button>
+  </div>
+  <div class="grp"><select id="speed" class="speed" title="Animation speed ( [ and ] )" aria-label="Animation speed">
+    <option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
+    <option value="2">2&times;</option><option value="4">4&times;</option></select></div>
+  <div id="slider"><input id="fhr" type="range" min="0" max="0" step="1" value="0" aria-label="Forecast hour"><div id="ticks" aria-hidden="true"></div></div>
+  <label id="preload" title="Download every forecast hour of the selected layers into the browser so playback is smooth"><input id="preloadChk" type="checkbox"> <span id="preloadTxt">Preload run</span></label>
+</div>
 
 <main>
   <div id="map"></div>
 
   <aside id="layers" class="panel" aria-label="Layers">
-    <h2>Layers</h2>
+    <div class="phead"><h2>Layers</h2><button id="layersHide" class="linkbtn">Hide</button></div>
     <label for="levelSel" id="levelLabel">Level</label>
     <select id="levelSel"></select>
     <label for="varFilter">Variables</label>
@@ -115,6 +157,10 @@
     <div class="varhead"><span title="Shaded fill">Fill</span><span title="Contour lines">Lines</span><span>Variable</span></div>
     <div id="vars" role="group" aria-label="Variables"></div>
     <p class="hint">Pick one shaded variable, and any number of contour overlays.</p>
+    <label for="opacity">Fill opacity</label>
+    <input id="opacity" type="range" min="10" max="100" value="80" aria-label="Fill opacity">
+    <h3>Map overlays</h3>
+    <label class="chk"><input id="bdStates" type="checkbox"> States and provinces</label>
     <details id="about">
       <summary>About and acknowledgment</summary>
       <p>CREDIT Viewer shows forecasts from the NSF NCAR CREDIT atmospheric AI platform.</p>
@@ -129,22 +175,7 @@
   <div id="legend" hidden></div>
 </main>
 
-<footer id="timebar">
-  <div class="grp"><select id="run" class="runsel" aria-label="Model run"></select></div>
-  <div class="grp">
-    <button id="first" title="First hour (Home)" aria-label="First hour">&#9198;</button>
-    <button id="prev" title="Previous hour (&larr;)" aria-label="Previous hour">&#9664;</button>
-    <button id="play" class="primary" title="Play / pause (Space)" aria-label="Play or pause">&#9654;</button>
-    <button id="next" title="Next hour (&rarr;)" aria-label="Next hour">&#9654;&#65038;</button>
-    <button id="last" title="Last hour (End)" aria-label="Last hour">&#9197;</button>
-  </div>
-  <div class="grp"><select id="speed" class="speed" title="Animation speed ( [ and ] )" aria-label="Animation speed">
-    <option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
-    <option value="2">2&times;</option><option value="4">4&times;</option></select></div>
-  <input id="fhr" type="range" min="0" max="0" step="1" value="0" aria-label="Forecast hour">
-  <div id="valid"></div>
-  <div id="status" role="status"></div>
-</footer>
+<footer id="statusbar"><div id="status" role="status"></div></footer>
 
 <div id="help" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
   <div class="box">
@@ -169,9 +200,11 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const el = { run:$("run"), levelSel:$("levelSel"), levelLabel:$("levelLabel"), fhr:$("fhr"), play:$("play"), speed:$("speed"),
-             valid:$("valid"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
+             valid:$("vtext"), dot:$("dot"), ticks:$("ticks"), opacity:$("opacity"), preload:$("preloadChk"), preloadTxt:$("preloadTxt"),
+             bdStates:$("bdStates"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
              layers:$("layers"), settings:$("settings"), help:$("help") };
 
+function setBusy(b) { state.busy = b; el.dot.classList.toggle("busy", b); }
 function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
 
 // MapLibre (and the basemap) come from a CDN; say so plainly if the browser cannot reach it.
@@ -187,11 +220,19 @@ function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(state
 function freshPrefs(p) {
   p = p || {};
   return { basemap:p.basemap || null, opacity:Number(p.opacity) || 80, speed:Number(p.speed) || 1,
+           theme:["light", "dark", "system"].includes(p.theme) ? p.theme : "light", preload:p.preload === true,
+           states:p.states !== false,
            colormaps:p.colormaps || {}, units:p.units || {}, lineColors:p.lineColors || {}, intervals:p.intervals || {} };
 }
 
+function applyTheme() {
+  const t = state.prefs.theme;
+  const dark = t === "dark" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
 const LINE_COLORS = [["Space", "#011837"], ["NCAR Blue", "#0057C2"], ["Orange", "#FAA119"], ["Yellow", "#FFDD31"], ["White", "#FFFFFF"], ["Light Blue", "#42C0FF"]];
-const state = { styles:null, meta:null, hours:[], hourIdx:0, level:null, fillName:null, lineNames:[], runs:[],
+const STATES_URL = "https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_50m_admin_1_states_provinces_lines.geojson";
+const state = { pending:null, preloadReq:0, preloadKey:"", styles:null, meta:null, hours:[], hourIdx:0, level:null, fillName:null, lineNames:[], runs:[],
                 req:0, metaReq:0, busy:false, timer:null, cache:new Map(), current:null, layerIds:[],
                 styleOk:false, basemap:null, prefs:freshPrefs(loadPrefs()) };
 let map = null;
@@ -233,7 +274,9 @@ function initMap() {
   state.basemap = state.styles.basemaps[wanted] ? wanted : state.styles.default_basemap;
   map = new maplibregl.Map({ container:"map", style:basemapStyle(state.basemap), center:[-98, 38], zoom:2.5, hash:true });
   map.addControl(new maplibregl.NavigationControl({ showCompass:false }), "top-right");
-  map.on("style.load", () => { state.styleOk = true; if (state.current) drawAll(state.current); });
+  map.addControl(new maplibregl.ScaleControl({ unit:"imperial" }), "bottom-right");
+  map.addControl(new maplibregl.ScaleControl({ unit:"metric" }), "bottom-right");
+  map.on("style.load", () => { state.styleOk = true; if (state.current) drawAll(state.current); else syncBoundaries(); });
   map.on("error", e => {   // typically the basemap style or tiles could not be fetched; fields still draw
     if (e && e.error && !state.current) setStatus("Basemap problem: " + (e.error.message || e.error) + " (try the Plain basemap in Settings).", true);
   });
@@ -257,6 +300,44 @@ function applyBasemap(id, remember) {
   state.styleOk = false;
   state.layerIds = [];                           // setStyle drops our custom layers; style.load redraws them
   map.setStyle(basemapStyle(id));
+}
+
+// State and province lines (Natural Earth, from jsDelivr) drawn above the fields. setStyle() drops sources and
+// layers, so this runs again after every style.load; moveLayer keeps the lines on top of freshly drawn fields.
+function syncBoundaries() {
+  if (!map || !state.styleOk) return;
+  const dark = /dark/.test(state.basemap || "");
+  if (state.prefs.states) {
+    if (!map.getSource("bd-states")) map.addSource("bd-states", { type:"geojson", data:STATES_URL });
+    if (!map.getLayer("bd-states")) {
+      map.addLayer({ id:"bd-states", type:"line", source:"bd-states", paint:{ "line-width":0.9, "line-opacity":0.85, "line-color":"#4a5568" } });
+    }
+    map.setPaintProperty("bd-states", "line-color", dark ? "#c8ccd4" : "#4a5568");
+    map.moveLayer("bd-states");
+  } else if (map.getLayer("bd-states")) {
+    map.removeLayer("bd-states");
+  }
+}
+
+// ---------------------------------------------------------------- shareable URL (query string; the map position is the hash)
+function readUrlState() {
+  const q = new URLSearchParams(location.search);
+  if (!Array.from(q.keys()).length) return null;
+  const fh = q.has("fh") ? Number(q.get("fh")) : null;
+  return { run:q.get("run"), fh:fh !== null && isFinite(fh) ? fh : null,
+           fill:q.has("fill") ? q.get("fill") : undefined,
+           lines:q.has("lines") ? q.get("lines").split(",").filter(Boolean) : undefined,
+           level:q.get("level") };
+}
+function syncUrl(force) {
+  if (!state.meta || (state.timer && !force)) return;      // not on every playback frame
+  const q = new URLSearchParams();
+  q.set("run", el.run.value);
+  if (state.hours.length) q.set("fh", String(state.hours[state.hourIdx]));
+  q.set("fill", state.fillName || "");
+  if (state.lineNames.length) q.set("lines", state.lineNames.join(","));
+  if (!el.levelSel.hidden && state.level !== null && state.level !== undefined) q.set("level", String(state.level));
+  try { history.replaceState(null, "", "?" + q.toString() + location.hash); } catch (_) { /* some browsers rate-limit this */ }
 }
 
 // ---------------------------------------------------------------- data cache (decoded fields, byte-budget LRU)
@@ -373,6 +454,16 @@ function drawAll(cur) {
     addLayer("credit-lines-" + i, new apgl.Contour(field, { color:ln.color, interval:ln.interval, line_width:1.6 }));
   });
   drawLegend(cur);
+  syncBoundaries();
+  refreshSwatches();
+}
+
+// About five round tick values inside [lo, hi] for the legend.
+function niceTicks(lo, hi) {
+  if (!(hi > lo)) return [lo];
+  const step = niceInterval((hi - lo) * 2), out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k <= Math.floor(hi / step + 1e-9); k++) out.push(k * step);
+  return out;
 }
 
 function drawLegend(cur) {
@@ -386,8 +477,12 @@ function drawLegend(cur) {
     const bar = document.createElement("div"); bar.className = "bar";
     for (const c of colors) { const s = document.createElement("span"); s.style.background = c; bar.appendChild(s); }
     const ticks = document.createElement("div"); ticks.className = "ticks";
-    for (const i of [0, Math.floor(levels.length / 2), levels.length - 1]) {
-      const s = document.createElement("span"); s.textContent = Number(levels[i]).toPrecision(4); ticks.appendChild(s);
+    const lo = levels[0], hi = levels[levels.length - 1];
+    for (const tv of niceTicks(lo, hi)) {
+      const s = document.createElement("span");
+      s.textContent = String(Number(tv.toPrecision(6)));
+      s.style.left = ((tv - lo) / (hi - lo) * 100) + "%";
+      ticks.appendChild(s);
     }
     el.legend.append(t, bar, ticks);
   }
@@ -416,25 +511,27 @@ async function render() {
   const sel = selection();
   const fhr = state.hours[state.hourIdx];
   updateTimeLabels();
+  syncUrl(false);
   const wanted = [];
   if (sel.fill) wanted.push({ role:"fill", v:sel.fill });
   sel.lines.forEach(v => wanted.push({ role:"line", v }));
   if (!wanted.length) {
-    removeDrawn(); state.current = null; el.legend.hidden = true; state.busy = false;
+    removeDrawn(); state.current = null; el.legend.hidden = true; setBusy(false);
+    preloadRun();
     setStatus(state.meta.variables.length ? "Choose a variable to draw." : "This run has no variables the viewer can draw.", !state.meta.variables.length);
     return;
   }
   for (const w of wanted) w.params = paramsFor(w.v, fhr);
-  state.busy = true;
+  setBusy(true);
   if (!wanted.every(w => state.cache.has(cacheKey(w.params)))) setStatus("Loading…");
   let fields;
   try { fields = await Promise.all(wanted.map(w => fetchField(w.params))); }
   catch (e) {
-    if (myReq === state.req) { state.busy = false; setStatus(String(e.message || e), true); }
+    if (myReq === state.req) { setBusy(false); setStatus(String(e.message || e), true); }
     return;
   }
   if (myReq !== state.req) return;               // a newer request superseded this one
-  state.busy = false;
+  setBusy(false);
   await whenStyle();
   if (myReq !== state.req) return;               // superseded while the basemap was still loading
   const cur = { fill:null, lines:[] };
@@ -447,6 +544,38 @@ async function render() {
   const first = cur.fill || cur.lines[0];
   const lvl = levelFor(first.v);
   setStatus(`${first.v.name}${lvl !== null ? " @ level " + lvl : ""}${wanted.length > 1 ? " + " + (wanted.length - 1) + " more" : ""}, ${first.f.shape[1]}×${first.f.shape[0]}`);
+  preloadRun();
+}
+
+// ---------------------------------------------------------------- preload: fetch every hour of the selected layers
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function preloadRun() {
+  const sel = selection();
+  const vars = [sel.fill].concat(sel.lines).filter(Boolean);
+  if (!el.preload.checked || !vars.length || state.hours.length < 2 || !state.current) {
+    state.preloadReq++; state.preloadKey = "";
+    el.preloadTxt.textContent = "Preload run";
+    return;
+  }
+  const key = [el.run.value, String(state.level), vars.map(v => v.name + ":" + (unitsFor(v) || "")).join("|")].join("#");
+  if (key === state.preloadKey) return;                      // already preloading or done for this selection
+  state.preloadKey = key;
+  const my = ++state.preloadReq, run = el.run.value;
+  const first = state.current.fill || state.current.lines[0];
+  const per = first.f.values.byteLength;                      // keep within the browser cache, or the earliest hours are evicted
+  const maxHours = Math.max(1, Math.floor(Math.floor(CACHE_BYTES * 0.9 / per) / vars.length));
+  const n = state.hours.length, count = Math.min(n, maxHours);
+  let done = 0;
+  for (let k = 0; k < count; k++) {
+    const idx = (state.hourIdx + k) % n;                      // from the current hour, wrapping
+    while (state.busy) { await sleep(150); if (my !== state.preloadReq) return; }
+    if (my !== state.preloadReq || el.run.value !== run) return;
+    try { await Promise.all(vars.map(v => fetchField(paramsFor(v, state.hours[idx])))); }
+    catch (e) { if (my === state.preloadReq) { el.preloadTxt.textContent = "Preload stopped"; state.preloadKey = ""; } return; }
+    done++;
+    if (my === state.preloadReq) el.preloadTxt.textContent = `Preloading ${done}/${count}`;
+  }
+  if (my === state.preloadReq) el.preloadTxt.textContent = count < n ? `Preloaded ${count} of ${n} h (cache limit)` : "Preload run ready";
 }
 
 // ---------------------------------------------------------------- time controls
@@ -464,10 +593,26 @@ function updateTimeLabels() {
   el.fhr.value = String(state.hourIdx);
   const vt = m.valid_times ? m.valid_times[state.hourIdx] : null;
   el.valid.replaceChildren();
-  el.valid.append(document.createTextNode(vt ? "Valid " + fmtTime(vt) : "Forecast hour +" + fhr + " h"));
+  const b = document.createElement("b"); b.textContent = "F" + String(fhr).padStart(2, "0");
+  el.valid.append(b, document.createTextNode(" " + (vt ? "Valid " + fmtTime(vt) : "forecast hour")));
   const small = document.createElement("small");
   small.textContent = `+${fhr} h` + (m.init ? ` from the ${fmtTime(m.init)} run` : "");
   el.valid.appendChild(small);
+}
+// Hour labels under the slider (every 1, 2, 3, 6, 12, 24 or 48 h, whichever gives at most about 8).
+function buildTicks() {
+  el.ticks.replaceChildren();
+  const n = state.hours.length;
+  if (n < 2) return;
+  const first = state.hours[0], last = state.hours[n - 1];
+  let step = 1;
+  for (const s of [1, 2, 3, 6, 12, 24, 48]) { step = s; if ((last - first) / s <= 8) break; }
+  for (let h = Math.ceil(first / step) * step; h <= last; h += step) {
+    const i = state.hours.indexOf(h);
+    if (i < 0) continue;
+    const sp = document.createElement("span"); sp.textContent = String(h); sp.style.left = (i / (n - 1) * 100) + "%";
+    el.ticks.appendChild(sp);
+  }
 }
 function setHour(i) {
   if (!state.hours.length) return;
@@ -477,6 +622,7 @@ function setHour(i) {
 function stopPlay() {
   if (state.timer) { clearInterval(state.timer); state.timer = null; }
   el.play.textContent = "▶";
+  syncUrl(false);
 }
 function startPlay() {
   if (state.hours.length < 2) return;            // nothing to animate
@@ -503,32 +649,69 @@ function stepRun(d) {                             // runs are listed newest firs
 }
 
 // ---------------------------------------------------------------- layer list and level
+const GROUP_LABELS = { temperature:"Temperature", mslp:"Pressure", pressure:"Pressure", geopotential:"Height", wind:"Wind",
+                       humidity:"Moisture", precipitation:"Precipitation", default:"Other variables" };
+function groupLabel(key) {
+  if (GROUP_LABELS[key]) return GROUP_LABELS[key];
+  const t = String(key).replace(/_/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+// Swatch before each variable: the colormap when it is the shaded one, otherwise the line color it would use.
+function refreshSwatches() {
+  if (!state.swatches) return;
+  for (const [name, sw] of state.swatches) {
+    const v = varByName(name);
+    if (!v) continue;
+    sw.className = "sw"; sw.style.cssText = "";
+    if (name === state.fillName) {
+      sw.style.background = "linear-gradient(to right," + state.styles.colormaps[colormapFor(v)].join(",") + ")";
+    } else {
+      const i = state.lineNames.indexOf(name);
+      sw.className = "sw line";
+      sw.style.borderColor = lineColorFor(v, i >= 0 ? i : state.lineNames.length);
+      sw.style.opacity = i >= 0 ? "1" : "0.4";
+    }
+  }
+}
 function buildVarList() {
   const q = el.varFilter.value.trim().toLowerCase();
   el.vars.replaceChildren();
+  state.swatches = new Map();
   const none = document.createElement("div"); none.className = "var";
   const nr = document.createElement("input"); nr.type = "radio"; nr.name = "fill"; nr.value = ""; nr.checked = !state.fillName; nr.setAttribute("aria-label", "No shading");
   nr.addEventListener("change", () => { state.fillName = null; onSelectionChange(); });
   const nn = document.createElement("span"); nn.className = "vn"; nn.textContent = "No shading"; nn.style.gridColumn = "3";
   none.append(nr, document.createElement("span"), nn); el.vars.appendChild(none);
+  const groups = new Map();                          // variable type -> variables, in order of first appearance
   for (const v of state.meta.variables) {
     const text = (v.name + " " + (v.long_name || "")).toLowerCase();
     if (q && !text.includes(q) && v.name !== state.fillName && !state.lineNames.includes(v.name)) continue;
-    const row = document.createElement("div"); row.className = "var";
-    const r = document.createElement("input"); r.type = "radio"; r.name = "fill"; r.value = v.name; r.checked = v.name === state.fillName;
-    r.setAttribute("aria-label", "Shade " + v.name);
-    r.addEventListener("change", () => { state.fillName = v.name; onSelectionChange(); });
-    const c = document.createElement("input"); c.type = "checkbox"; c.checked = state.lineNames.includes(v.name);
-    c.setAttribute("aria-label", "Contour " + v.name);
-    c.addEventListener("change", () => {
-      state.lineNames = c.checked ? state.lineNames.concat([v.name]) : state.lineNames.filter(n => n !== v.name);
-      onSelectionChange();
-    });
-    const n = document.createElement("span"); n.className = "vn"; n.textContent = v.name;
-    row.append(r, c, n);
-    if (v.long_name) { const l = document.createElement("span"); l.className = "ln"; l.textContent = v.long_name; row.appendChild(l); }
-    el.vars.appendChild(row);
+    const key = v.style || "default";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(v);
   }
+  for (const [key, vs] of groups) {
+    const h = document.createElement("h4"); h.textContent = groupLabel(key); el.vars.appendChild(h);
+    for (const v of vs) {
+      const row = document.createElement("div"); row.className = "var";
+      const r = document.createElement("input"); r.type = "radio"; r.name = "fill"; r.value = v.name; r.checked = v.name === state.fillName;
+      r.setAttribute("aria-label", "Shade " + v.name);
+      r.addEventListener("change", () => { state.fillName = v.name; onSelectionChange(); });
+      const c = document.createElement("input"); c.type = "checkbox"; c.checked = state.lineNames.includes(v.name);
+      c.setAttribute("aria-label", "Contour " + v.name);
+      c.addEventListener("change", () => {
+        state.lineNames = c.checked ? state.lineNames.concat([v.name]) : state.lineNames.filter(n => n !== v.name);
+        onSelectionChange();
+      });
+      const n = document.createElement("span"); n.className = "vn";
+      const sw = document.createElement("span"); state.swatches.set(v.name, sw);
+      n.append(sw, document.createTextNode(v.name));
+      row.append(r, c, n);
+      if (v.long_name) { const l = document.createElement("span"); l.className = "ln"; l.textContent = v.long_name; row.appendChild(l); }
+      el.vars.appendChild(row);
+    }
+  }
+  refreshSwatches();
 }
 function updateLevelUI() {
   const sel = selection();
@@ -544,6 +727,7 @@ function updateLevelUI() {
 }
 function onSelectionChange() {
   updateLevelUI();
+  refreshSwatches();
   if (!el.settings.hidden) buildSettings();
   render();
 }
@@ -588,11 +772,9 @@ function buildSettings() {
   const h = document.createElement("h2"); h.textContent = "Settings"; box.appendChild(h);
   box.appendChild(mkLabel("Basemap"));
   box.appendChild(mkSelect(Object.keys(state.styles.basemaps), state.basemap, id => applyBasemap(id, true), id => state.styles.basemaps[id].label));
-  box.appendChild(mkLabel("Fill opacity"));
-  const op = document.createElement("input"); op.type = "range"; op.min = "10"; op.max = "100"; op.value = String(state.prefs.opacity);
-  op.setAttribute("aria-label", "Fill opacity");
-  op.addEventListener("change", () => { state.prefs.opacity = Number(op.value); savePrefs(); if (state.current) drawAll(state.current); });
-  box.appendChild(op);
+  box.appendChild(mkLabel("Theme"));
+  box.appendChild(mkSelect(["light", "dark", "system"], state.prefs.theme, val => { state.prefs.theme = val; savePrefs(); applyTheme(); syncBoundaries(); },
+                           t => ({ light:"Light", dark:"Dark", system:"Follow system" })[t]));
   const sel = selection();
   if (sel.fill) layerSettings(box, sel.fill, "fill", 0);
   sel.lines.forEach((v, i) => layerSettings(box, v, "line", i));
@@ -601,7 +783,8 @@ function buildSettings() {
   const reset = document.createElement("button"); reset.textContent = "Reset to defaults";
   reset.addEventListener("click", () => {
     state.prefs = freshPrefs({ basemap:state.prefs.basemap }); savePrefs(); buildSettings(); render();
-    el.speed.value = "1";
+    el.speed.value = "1"; el.opacity.value = String(state.prefs.opacity); el.preload.checked = false; el.bdStates.checked = true;
+    applyTheme(); syncBoundaries();
   });
   const close = document.createElement("button"); close.className = "primary"; close.textContent = "Close";
   close.addEventListener("click", toggleSettings);
@@ -621,6 +804,8 @@ async function loadRuns() {
   state.runs = runs;
   if (!runs.length) { setStatus("No forecast runs found in the served directory.", true); return; }
   fill(el.run, runs);
+  const p = state.pending;
+  if (p && p.run && runs.includes(p.run)) el.run.value = p.run;
   await loadMeta();
 }
 
@@ -632,8 +817,16 @@ async function loadMeta() {
   state.meta = meta;
   state.hours = meta.forecast_hours;
   state.hourIdx = 0;
+  const p = state.pending; state.pending = null;   // a shared link only applies to the first load
+  if (p && p.fh !== null && state.hours.indexOf(p.fh) >= 0) state.hourIdx = state.hours.indexOf(p.fh);
   el.fhr.max = String(Math.max(0, state.hours.length - 1));
+  buildTicks();
   const names = new Set(meta.variables.map(v => v.name));
+  if (p) {
+    if (p.fill !== undefined) state.fillName = names.has(p.fill) ? p.fill : null;
+    if (p.lines) state.lineNames = p.lines.filter(n => names.has(n));
+    if (p.level !== null) state.level = p.level;
+  }
   if (!names.has(state.fillName)) state.fillName = null;
   state.lineNames = state.lineNames.filter(n => names.has(n));
   if (!state.fillName && !state.lineNames.length && meta.variables.length) state.fillName = meta.variables[0].name;
@@ -655,9 +848,19 @@ $("first").addEventListener("click", () => setHour(0));
 $("last").addEventListener("click", () => setHour(state.hours.length - 1));
 el.speed.addEventListener("change", () => setSpeed(Array.from(el.speed.options).findIndex(o => o.value === el.speed.value)));
 $("layersBtn").addEventListener("click", () => { el.layers.hidden = !el.layers.hidden; });
+$("layersHide").addEventListener("click", () => { el.layers.hidden = true; });
+el.opacity.addEventListener("change", () => { state.prefs.opacity = Number(el.opacity.value); savePrefs(); if (state.current) drawAll(state.current); });
+el.bdStates.addEventListener("change", () => { state.prefs.states = el.bdStates.checked; savePrefs(); syncBoundaries(); });
+el.preload.addEventListener("change", () => { state.prefs.preload = el.preload.checked; savePrefs(); state.preloadKey = ""; preloadRun(); });
+el.copy.addEventListener("click", async () => {
+  syncUrl(true);
+  try { await navigator.clipboard.writeText(location.href); el.copy.textContent = "Copied"; setTimeout(() => { el.copy.textContent = "Copy link"; }, 1500); }
+  catch (_) { window.prompt("Copy this link:", location.href); }
+});
 $("gearBtn").addEventListener("click", toggleSettings);
 function toggleHelp() { el.help.hidden = !el.help.hidden; }
 $("helpBtn").addEventListener("click", toggleHelp);
+$("helpBtn2").addEventListener("click", toggleHelp);
 $("helpClose").addEventListener("click", toggleHelp);
 el.help.addEventListener("click", e => { if (e.target === el.help) toggleHelp(); });
 
@@ -681,11 +884,16 @@ document.addEventListener("keydown", e => {
   else if (k === "]") { stepSpeed(1); }
 });
 
+applyTheme();
 if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) el.layers.hidden = true;   // small screens: map first
 
 (async function init() {
   try {
     state.styles = await getJSON("api/styles");
+    state.pending = readUrlState();
+    el.opacity.value = String(state.prefs.opacity);
+    el.preload.checked = state.prefs.preload;
+    el.bdStates.checked = state.prefs.states;
     el.speed.value = String(state.prefs.speed);
     if (el.speed.value !== String(state.prefs.speed)) { state.prefs.speed = 1; el.speed.value = "1"; }
     initMap();
