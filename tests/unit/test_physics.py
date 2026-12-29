@@ -32,7 +32,3 @@ def test_pressure_on_mlevs():
 
     assert torch.all(thickness >= 1e-6)
     assert thickness.shape == (batch, levels, ntime, nlat, nlon)
-
-
-if __name__ == "__main__":
-    test_pressure_on_mlevs()

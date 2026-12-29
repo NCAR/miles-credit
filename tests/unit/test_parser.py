@@ -14,7 +14,3 @@ def test_main_parser():
         conf = yaml.load(cf, Loader=yaml.FullLoader)
 
     conf = credit_main_parser(conf, print_summary=True)  # parser will copy model configs to post_conf
-
-
-if __name__ == "__main__":
-    pass

@@ -313,8 +313,3 @@ def test_as_pad_pair_valid(pad, expected):
 def test_as_pad_pair_rejects(pad, error):
     with pytest.raises(error):
         _as_pad_pair(pad)
-
-
-if __name__ == "__main__":
-    test_unet_moved_to_credit_zoo()
-    # test_crossformer()

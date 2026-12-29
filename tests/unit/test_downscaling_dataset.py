@@ -158,7 +158,3 @@ class TestDownscalingDataset:
 
         if sample1.get("y") is not None and sample2.get("y") is not None:
             assert sample1["y"].shape == sample2["y"].shape
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

@@ -260,17 +260,3 @@ def test_binned_spread_skill_positive_spread():
     for s in result["spread_means"]:
         if s is not None and not np.isnan(s):
             assert s >= 0.0, f"negative spread: {s}"
-
-
-if __name__ == "__main__":
-    test_spread_error()
-    test_crps_perfect_forecast()
-    test_crps_constant_bias()
-    test_crps_returns_expected_regions()
-    test_crps_nonnegative()
-    test_rank_histogram_truth_always_below()
-    test_rank_histogram_truth_always_above()
-    test_rank_histogram_length()
-    test_binned_spread_skill_zero_spread()
-    test_binned_spread_skill_positive_spread()
-    print("all verification tests passed")

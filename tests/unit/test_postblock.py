@@ -8,7 +8,6 @@ SquareTransform, and BridgeScalerTransform (postblock scaler).
 import importlib.util
 import yaml
 import os
-import logging
 
 import pytest
 import torch
@@ -699,18 +698,6 @@ def test_square_transform_partial_path_expands_to_matching_vars():
         assert torch.allclose(result["y_processed"][_LAZY_SOURCE][v].float(), originals[v].float()), (
             f"partial path should NOT have transformed {v}"
         )
-
-
-if __name__ == "__main__":
-    # Set up logger to print stuff
-    root = logging.getLogger()
-    root.setLevel(logging.DEBUG)
-    formatter = logging.Formatter("%(levelname)s:%(name)s:%(message)s")
-
-    # Stream output to stdout
-    ch = logging.StreamHandler()
-    ch.setFormatter(formatter)
-    root.addHandler(ch)
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch_harmonics") is None, reason="requires the 'spectral' extra")
