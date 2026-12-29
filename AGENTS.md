@@ -21,28 +21,34 @@ pip install -e ".[develop]"
 ruff check --fix
 ruff format
 
-# Run the full test suite
+# Run the unit and component tests (testpaths in pyproject.toml)
 pytest
 
 # Run a single test file / test
-pytest tests/test_models.py
-pytest tests/test_models.py::test_crossformer_forward
+pytest tests/unit/test_models.py
+pytest tests/unit/test_models.py::test_crossformer
 
 # Coverage (matches CI)
-pytest --cov=credit --cov-branch --cov-report=xml
+pytest --cov=credit --cov-branch --cov-report=xml tests/unit climate/camulator_gen2/tests
 ```
 
-Notes on testing:
-- `tests/manual/` is excluded from collection (`norecursedirs` in `pyproject.toml`) — it holds
-  multi-GPU/MPI/HPC tests that can't run on CI runners (see `tests/manual/gen2_parallelism/README.md`).
-  Run these manually on Casper/Derecho via the `.pbs` scripts there.
-- `tests/CI_CIRRUS/` is a separate self-hosted-runner GPU smoke test (real GFS init + rollout), not part
-  of the standard `pytest` run.
-- CI runs `pytest` on Python 3.11/3.12/3.13 with CPU-only torch (`ubuntu-latest`), so don't assume
-  a GPU is present when writing tests.
+Notes on testing — `tests/` is grouped by test type, each with its own CI workflow:
+
+| Folder | What | Run by |
+|---|---|---|
+| `tests/unit/` | Unit and component tests; the only default `pytest` target (with `climate/camulator_gen2/tests`) | `ci-unit-component.yml`, CPU, Python 3.11/3.12/3.13 |
+| `tests/e2e/cpu/` | `credit check` → `preprocess` → `train` on the tiny `tiny_w2` config, then sanity checks | `ci-e2e-cpu.yml` |
+| `tests/e2e/gpu_cirrus/` | Realtime GFS-initialized forecast on GPU | `ci-e2e-gpu-cirrus.yml`, self-hosted NCAR CIRRUS runner |
+| `tests/hpc_manual/` | Multi-GPU/MPI/HPC tests (parallelism smoke matrix, NCCL tests) | By hand on Casper/Derecho; see its README |
+| `tests/data/` | Test data shared by all of the above | — |
+
+- Put new tests in `tests/unit/`. Locate files with `TESTS_DIR`, `REPO_ROOT` and `DATA_DIR` from
+  `tests/__init__.py`, not by counting directories up from `__file__`.
+- CI's unit run is CPU-only, so don't assume a GPU is present. Tests that can also use one belong in
+  `tests/unit/` and check for it at runtime; only tests that need `torchrun` or PBS go in `tests/hpc_manual/`.
 - Several dataset tests stream real data from AWS/GCS (HRRR, WeatherBench2/ARCO ERA5, GOES, MRMS);
   on a slow or offline connection they run long or fail (e.g. 0-byte GRIB downloads). `SKIP_REMOTE=1`
-  skips the HRRR remote tests (`tests/test_hrrr.py`, `tests/test_hrrr_download.py`). A full local run
+  skips the HRRR remote tests (`tests/unit/test_hrrr.py`, `tests/unit/test_hrrr_download.py`). A full local run
   is ~8 min on a good connection.
 
 ## The `credit` CLI

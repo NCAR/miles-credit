@@ -1,0 +1,66 @@
+# End-to-end test on GPU via NSF NCAR's CIRRUS platform: a realtime GFS-initialized forecast (tests/e2e/gpu_cirrus/) on the self-hosted
+# NCAR CIRRUS runner. The container image is built from .github/docker/cirrus/Dockerfile.
+name: CI E2E GPU CIRRUS (realtime forecast)
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-realtime-smoke-test:
+    runs-on: gha-runner-miles-credit1
+    container:
+      # The image holds only OS packages, Python, uv, and ESMF/esmpy (via conda); CREDIT and
+      # all its Python dependencies are installed fresh below, the way a user would.
+      image: docker.io/sgpearse/cirrustest:2026.2.1
+    env:
+      # These AWS secrets can be used to store artifacts on the CIRRUS AWS service.  
+      # We don't use these now but they are configured on openBAO in case the need arises. 
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+      AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+      CI_CONFIG: tests/e2e/gpu_cirrus/wxformer_sdl_CI.yml
+      FORECAST_DIR: /output/forecast
+      FORECAST_STEPS: 4
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history + tags, so setuptools-scm reports a real CREDIT version
+
+      - name: Install CREDIT
+        # Same as a user's install (docs/source/quickstart.md); torch comes from PyPI.
+        # xesmf needs the ESMF/esmpy that the image provides via conda.
+        run: uv pip install -e . xesmf
+
+      - name: Check GPU
+        run: |
+          nvidia-smi
+          python -c "import torch; print('torch', torch.__version__, '| CUDA build:', torch.version.cuda); assert torch.cuda.is_available(), 'no GPU visible to torch'"
+
+      # credit check also existence-checks the config's training-data paths, so this fails
+      # if the runner can't see them, even though the realtime forecast doesn't need them.
+      - name: Validate config
+        run: credit check -c "$CI_CONFIG"
+
+      - name: Realtime forecast from GFS initial conditions
+        run: |
+          # Init time: the most recent 6-hourly GFS cycle already posted on NOMADS,
+          # found when the job runs.
+          INIT_TIME=$(bash tests/e2e/gpu_cirrus/dateChange.sh)
+          echo "Init time: ${INIT_TIME}"
+
+          credit realtime -c "$CI_CONFIG" \
+            --init-time "$INIT_TIME" \
+            --steps "$FORECAST_STEPS" \
+            --save-dir "$FORECAST_DIR"
+
+          # Fail the job unless one forecast file was written per step. Needed because
+          # credit realtime saves files in background workers that print errors instead of
+          # raising them, so it can exit successfully even when no files were saved.
+          n_files=$(find "$FORECAST_DIR" -name 'pred_*.nc' | wc -l)
+          echo "Forecast files written: ${n_files} (expected ${FORECAST_STEPS})"
+          [ "$n_files" -eq "$FORECAST_STEPS" ]

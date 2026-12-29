@@ -217,12 +217,12 @@ pytest
 To run a specific test, use the following command:
 
 ```bash  
-pytest tests/test_mod.py::test_func  
+pytest tests/unit/test_mod.py::test_func  
 ```
 
-These tests will also run automatically when you open a pull request using GitHub Actions and the `.github/workflows/ci.yml` file.
+Put new unit tests in `tests/unit/`. These tests also run automatically on every pull request through the `.github/workflows/ci-unit-component.yml` GitHub Actions workflow.
 
-While unit tests cover individual functions and classes, some errors arise from the closely integrated nature of auto-regressive emulators and errors that grow through time. Some errors also only occur on GPUs or through multi-node communication. We perform integration tests through the NSF NCAR CIRRUS on-premises cloud. Multi-GPU tests have to be performed manually on Derecho or other large HPC systems. See the tests/manual directory for examples of these manual multi-node tests and how to write your own if necessary.
+While unit tests cover individual functions and classes, some errors arise from the closely integrated nature of auto-regressive emulators and errors that grow through time. Some errors also only occur on GPUs or through multi-node communication. End-to-end tests run on every pull request: a small CPU training run on GitHub runners (`tests/e2e/cpu/`, `ci-e2e-cpu.yml`) and a GPU realtime forecast on the NSF NCAR CIRRUS on-premises cloud (`tests/e2e/gpu_cirrus/`, `ci-e2e-gpu-cirrus.yml`). Multi-GPU tests have to be performed manually on Derecho or other large HPC systems. See the `tests/hpc_manual` directory for examples of these manual multi-node tests and how to write your own if necessary.
 
 See the [pytest documentation](https://docs.pytest.org/en/stable/) for more information about writing and running tests.
 
