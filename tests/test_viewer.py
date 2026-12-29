@@ -839,6 +839,7 @@ def test_page_has_time_bar_above_map_and_share_controls(client):
         'id="bdStates"',
         'id="bdCoast"',
         'id="basemapSel"',
+        'id="aboutBox"',
         "img/favicon.svg",
         'id="opacity"',
         "ScaleControl",

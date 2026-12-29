@@ -75,7 +75,9 @@ queue instead of running in parallel.
 ## Using the page
 
 - **Header:** the NSF NCAR logo (on a white chip) and "CREDIT Viewer", plus **Copy link**, **Shortcuts**,
-  **Settings** and **Layers** buttons. The page follows the NSF NCAR brand guide (Poppins, with Helvetica as the
+  **Settings** and **Layers** buttons. The circled **?** next to the title opens *About CREDIT Viewer* (what it is,
+  how to cite CREDIT, code links, credits and the NSF acknowledgment); the same dialog opens from the link at the
+  lower right. The page follows the NSF NCAR brand guide (Poppins, with Helvetica as the
   fallback, and the NSF NCAR blues). It uses the light theme by default; Settings can switch to dark or follow your
   system.
 - **Time bar** (under the header): choose the model run, see the forecast hour (`F06`) with its valid time and a
@@ -186,6 +188,6 @@ basemap, list it under `basemaps:` in a `--styles` file (see above).
 ## Acknowledgment
 
 The page carries the NSF NCAR logo (used as supplied; it has to stay locked up with the NSF mark) and the required
-NSF acknowledgment statement, under *About and acknowledgment* in the layer panel. Please keep both when you
-adapt the page. The logo file is `credit/viewer/static/img/NSF-NCAR_Logo_Color_RGB.png`; per the NSF NCAR
-brand guide it goes on Dark Blue or Space backgrounds, never on NCAR Blue.
+NSF acknowledgment statement, in the *About CREDIT Viewer* dialog (the **?** button, or the link at the lower right).
+Please keep both when you adapt the page. The logo file is `credit/viewer/static/img/NSF-NCAR_Logo_Color_RGB.png`;
+it is the full-color logo, shown on a white chip so it keeps its brand colors on the Dark Blue header.

@@ -107,13 +107,19 @@
   #dot.busy { background:var(--busy); animation:pulse 1s infinite; }
   @keyframes pulse { 50% { opacity:.35; } }
   #preload { display:flex; align-items:center; gap:6px; font-size:12px; margin:0; font-weight:400; white-space:nowrap; }
-  #statusbar { flex:none; padding:3px 14px; background:var(--bar); border-top:1px solid var(--line); font-size:12px; min-height:24px; }
+  #statusbar { flex:none; display:flex; gap:12px; align-items:center; padding:3px 14px; background:var(--bar); border-top:1px solid var(--line); font-size:12px; min-height:24px; }
+  #status { flex:1; }
   #status.err { color:var(--err); }
   .maplibregl-ctrl-scale { background:#ffffffcc; }
 
-  #help { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:#011837B3; }
-  #help .box { background:var(--bg); color:var(--fg); border-radius:12px; padding:18px 22px; max-width:440px; width:calc(100vw - 32px); }
-  #help h2 { margin:0 0 8px; font-size:17px; }
+  .modal { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:#011837B3; }
+  .modal .box { background:var(--bg); color:var(--fg); border-radius:12px; padding:18px 22px; max-width:440px; width:calc(100vw - 32px); max-height:calc(100vh - 32px); overflow:auto; }
+  #aboutBox .box { max-width:640px; }
+  #aboutBox h3 { margin:16px 0 4px; font-size:15px; text-transform:none; letter-spacing:0; color:var(--head); }
+  #aboutBox p, #aboutBox li { font-size:13px; }
+  #aboutBox a { color:var(--head); }
+  #aboutBox .ack { font-size:11px; opacity:.85; }
+  .modal h2 { margin:0 0 8px; font-size:17px; }
   #help table { border-collapse:collapse; width:100%; font-size:13px; }
   #help td { padding:3px 6px; border-bottom:1px solid var(--line); }
   kbd { font:12px Poppins, Helvetica, Arial, sans-serif; background:var(--bar); border:1px solid var(--line); border-radius:4px; padding:1px 6px; }
@@ -125,7 +131,7 @@
 <header>
   <span class="logo"><img src="img/NSF-NCAR_Logo_Color_RGB.png" alt="NSF NCAR, operated by UCAR"></span>
   <h1>CREDIT Viewer</h1>
-  <button id="helpBtn" class="round" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+  <button id="aboutBtn" class="round" title="About CREDIT Viewer" aria-label="About CREDIT Viewer">?</button>
   <span class="sp"></span>
   <button id="copyBtn" title="Copy a link to this view (run, hour, layers and map position)">Copy link</button>
   <button id="helpBtn2" title="Keyboard shortcuts (?)">Shortcuts</button>
@@ -168,14 +174,6 @@
     <select id="basemapSel" aria-label="Basemap"></select>
     <label class="chk"><input id="bdCoast" type="checkbox"> Coastlines and country borders</label>
     <label class="chk"><input id="bdStates" type="checkbox"> States and provinces</label>
-    <details id="about">
-      <summary>About and acknowledgment</summary>
-      <p>CREDIT Viewer shows forecasts from the NSF NCAR CREDIT atmospheric AI platform.</p>
-      <p>This material is based upon work supported by the NSF National Center for Atmospheric Research, a major
-         facility sponsored by the U.S. National Science Foundation and managed by the University Corporation for
-         Atmospheric Research. Any opinions, findings and conclusions or recommendations expressed in this material
-         do not necessarily reflect the views of NSF.</p>
-    </details>
   </aside>
 
   <div id="legend" hidden></div>
@@ -184,9 +182,9 @@
   <aside id="settings" class="panel" aria-label="Settings" hidden></aside>
 </main>
 
-<footer id="statusbar"><div id="status" role="status"></div></footer>
+<footer id="statusbar"><div id="status" role="status"></div><button id="aboutLink" class="linkbtn">About and acknowledgment</button></footer>
 
-<div id="help" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+<div id="help" class="modal" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
   <div class="box">
     <h2>Keyboard shortcuts</h2>
     <table>
@@ -202,6 +200,35 @@
   </div>
 </div>
 
+<div id="aboutBox" class="modal" hidden role="dialog" aria-modal="true" aria-label="About CREDIT Viewer">
+  <div class="box">
+    <h2>About CREDIT Viewer</h2>
+    <p>CREDIT Viewer is a local web map for forecasts made with CREDIT (Community Research Earth Digital Intelligence
+       Twin), the NSF NCAR platform for training and running AI weather and climate models. It reads the output of
+       <code>credit rollout</code> and <code>credit realtime</code> and draws it with WebGL.</p>
+    <h3>Citing CREDIT</h3>
+    <p>Schreck, J.S., Sha, Y., Chapman, W. et al. Community Research Earth Digital Intelligence Twin: a scalable
+       framework for AI-driven Earth System Modeling. <i>npj Clim Atmos Sci</i> 8, 239 (2025).
+       <a href="https://doi.org/10.1038/s41612-025-01125-6" target="_blank" rel="noopener">https://doi.org/10.1038/s41612-025-01125-6</a></p>
+    <h3>Code</h3>
+    <ul>
+      <li><a href="https://github.com/NCAR/miles-credit" target="_blank" rel="noopener">miles-credit</a>: the CREDIT platform, including this viewer (<code>credit viewer</code>)</li>
+      <li><a href="https://miles-credit.readthedocs.io/en/latest/viewer.html" target="_blank" rel="noopener">Viewer documentation</a></li>
+    </ul>
+    <h3>Credits</h3>
+    <p>Map rendered with <a href="https://github.com/tsupinie/autumnplot-gl" target="_blank" rel="noopener">autumnplot-gl</a>
+       by Tim Supinie and <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a>. Basemaps are
+       provided by Carto, OpenFreeMap, Esri and OpenTopoMap, with data from OpenStreetMap contributors; coastline and
+       boundary lines are from Natural Earth. Attribution for the active basemap is shown at the lower right of the map.</p>
+    <h3>Acknowledgment</h3>
+    <p class="ack">This material is based upon work supported by the NSF National Center for Atmospheric Research, a major
+       facility sponsored by the U.S. National Science Foundation and managed by the University Corporation for
+       Atmospheric Research. Any opinions, findings and conclusions or recommendations expressed in this material
+       do not necessarily reflect the views of NSF.</p>
+    <p style="text-align:right;margin:12px 0 0"><button id="aboutClose" class="primary">Close</button></p>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <!-- autumnplot-gl 4.1.1 (MIT), vendored; it loads its worker/wasm siblings relative to this script tag -->
 <script src="vendor/autumnplot-gl/autumnplot-gl.js"></script>
@@ -211,7 +238,7 @@ const $ = id => document.getElementById(id);
 const el = { run:$("run"), levelSel:$("levelSel"), levelLabel:$("levelLabel"), fhr:$("fhr"), play:$("play"), speed:$("speed"),
              valid:$("vtext"), dot:$("dot"), ticks:$("ticks"), opacity:$("opacity"), preload:$("preloadChk"), preloadTxt:$("preloadTxt"),
              bdStates:$("bdStates"), bdCoast:$("bdCoast"), basemapSel:$("basemapSel"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
-             layers:$("layers"), settings:$("settings"), help:$("help") };
+             layers:$("layers"), settings:$("settings"), help:$("help"), about:$("aboutBox") };
 
 function setBusy(b) { state.busy = b; el.dot.classList.toggle("busy", b); }
 function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
@@ -879,7 +906,11 @@ el.copy.addEventListener("click", async () => {
 });
 $("gearBtn").addEventListener("click", toggleSettings);
 function toggleHelp() { el.help.hidden = !el.help.hidden; }
-$("helpBtn").addEventListener("click", toggleHelp);
+function toggleAbout() { el.about.hidden = !el.about.hidden; }
+$("aboutBtn").addEventListener("click", toggleAbout);
+$("aboutLink").addEventListener("click", toggleAbout);
+$("aboutClose").addEventListener("click", toggleAbout);
+el.about.addEventListener("click", e => { if (e.target === el.about) toggleAbout(); });
 $("helpBtn2").addEventListener("click", toggleHelp);
 $("helpClose").addEventListener("click", toggleHelp);
 el.help.addEventListener("click", e => { if (e.target === el.help) toggleHelp(); });
@@ -889,9 +920,9 @@ document.addEventListener("keydown", e => {
   const t = e.target, tag = t.tagName, type = (t.type || "").toLowerCase();
   if (tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && type !== "range")) return;   // leave form controls alone
   const k = e.key;
-  if (k === "Escape") { if (!el.help.hidden) toggleHelp(); else if (!el.settings.hidden) toggleSettings(); return; }
+  if (k === "Escape") { if (!el.about.hidden) toggleAbout(); else if (!el.help.hidden) toggleHelp(); else if (!el.settings.hidden) toggleSettings(); return; }
   if (k === "?") { toggleHelp(); e.preventDefault(); return; }
-  if (!el.help.hidden) return;
+  if (!el.help.hidden || !el.about.hidden) return;
   if (k === "ArrowLeft" || k === "ArrowRight") {
     e.preventDefault();
     if (e.shiftKey) stepRun(k === "ArrowLeft" ? 1 : -1); else setHour(state.hourIdx + (k === "ArrowLeft" ? -1 : 1));
