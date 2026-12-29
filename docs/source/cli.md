@@ -320,6 +320,23 @@ weather patterns after a few epochs of training.
 
 ---
 
+## `credit viewer` — browse forecasts on a web map
+
+```bash
+credit viewer /path/to/save_dir
+credit viewer /path/to/save_dir --port 8123
+credit viewer /path/to/save_dir --styles my_styles.yaml   # your colormaps, ranges, basemaps
+```
+
+Starts a local server that serves rollout or realtime output to an interactive
+autumnplot-gl map (pick run, shaded and contour variables, level and forecast hour;
+animate through lead times with keyboard shortcuts). See [Forecast Viewer](viewer.md).
+
+**When to use it:** to look through a finished or in-progress forecast without
+writing plotting code. On a remote host, tunnel the port with `ssh -L`.
+
+---
+
 ## `credit metrics` — WeatherBench2-style evaluation
 
 ```bash
@@ -366,5 +383,6 @@ reading the docs end-to-end.
 | `credit submit`     | Submit any of the above to a scheduler | Depends on mode        |
 | `credit convert`    | Upgrade a gen 1 config to gen 2        | No                     |
 | `credit plot`       | Quick truth-vs-prediction map          | Yes                    |
+| `credit viewer`     | Browse forecast output on a web map    | No (needs output)      |
 | `credit metrics`    | WeatherBench2-style skill scores       | Yes                    |
 | `credit ask`        | AI assistant                           | No                     |

@@ -1,0 +1,958 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CREDIT Viewer</title>
+<link rel="icon" type="image/svg+xml" href="img/favicon.svg">
+<link rel="icon" type="image/png" sizes="64x64" href="img/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+  /* NSF NCAR brand tokens: NCAR Blue #0057C2, Dark Blue #00357A, Space #011837, Light Gray #F1F0EE,
+     accents Light Blue #42C0FF, Orange #FAA119, Yellow #FFDD31. Poppins, with Helvetica as the brand substitute. */
+  :root {
+    --ncar-blue:#0057C2; --dark-blue:#00357A; --space:#011837; --light-gray:#F1F0EE;
+    --light-blue:#42C0FF; --orange:#FAA119; --yellow:#FFDD31;
+    --bg:#FFFFFF; --fg:#00357A; --panel:#FFFFFFF2; --line:#D6D4CF; --bar:#F1F0EE; --field:#FFFFFF;
+    --accent:#0057C2; --accent-fg:#FFFFFF; --focus:#FAA119; --err:#B3261E;
+  }
+  /* Light is the default (as in the NSF NCAR web style); the theme setting can switch to dark or follow the system. */
+  :root[data-theme="dark"] { --bg:#011837; --fg:#F1F0EE; --panel:#011837F2; --line:#00357A; --bar:#011837; --field:#0A2A57;
+            --accent:#42C0FF; --accent-fg:#011837; --focus:#FFDD31; --err:#FF8A80; --head:#42C0FF; }
+  :root { --head:#0057C2; --ok:#2E9E4F; --busy:#FAA119; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:14px/1.45 Poppins, Helvetica, Arial, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  [hidden] { display:none !important; }   /* "display:block/flex" rules below would otherwise defeat the attribute */
+  :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+
+  header { flex:none; display:flex; align-items:center; gap:14px; height:60px; padding:0 14px; background:var(--dark-blue); color:#fff; }
+  header .logo { background:#fff; border-radius:6px; padding:4px 10px; display:flex; align-items:center; }
+  header .logo img { height:34px; width:auto; display:block; }
+  header h1 { margin:0; font-size:21px; font-weight:700; letter-spacing:.2px; }
+  header .sp { flex:1; }
+  header button { color:#fff; background:transparent; border:1px solid #ffffff66; width:auto; padding:5px 11px; }
+  header button:hover { background:#ffffff22; }
+  header button.round { width:28px; height:28px; padding:0; border-radius:50%; font-weight:700; line-height:1; }
+
+  main { position:relative; flex:1; min-height:0; }
+  #map { position:absolute; inset:0; }
+
+  button, select, input[type=number], input[type=search] { font:inherit; color:var(--fg); background:var(--field);
+    border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:var(--accent-fg); border-color:var(--accent); font-weight:700; }
+  select, input[type=search], input[type=number] { width:100%; }
+  label { display:block; margin:10px 0 3px; font-size:12px; font-weight:700; }
+
+  .panel { position:absolute; z-index:3; background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:12px; overflow:auto; backdrop-filter:blur(4px); }
+  /* Layers panel and legend share one column, so a tall panel shrinks (and scrolls) instead of covering the legend. */
+  #leftcol { position:absolute; z-index:3; top:12px; left:12px; bottom:16px; width:min(320px, calc(100vw - 24px));
+    display:flex; flex-direction:column; gap:10px; pointer-events:none; }
+  #leftcol > * { pointer-events:auto; }
+  #layers { position:static; flex:0 1 auto; min-height:0; }
+  #settings { top:12px; right:12px; width:min(340px, calc(100vw - 24px)); max-height:calc(100% - 24px); }
+  .panel h2 { font-size:15px; margin:0; }
+  .panel h3 { font-size:12px; margin:14px 0 2px; text-transform:uppercase; letter-spacing:.6px; }
+  .panel .phead { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+  .linkbtn { background:none; border:none; color:var(--head); padding:2px 4px; font-size:12px; text-decoration:underline; }
+  #vars h4 { margin:12px 0 2px; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.7px; color:var(--head); }
+  .sw { display:inline-block; width:22px; height:6px; border-radius:3px; margin-right:6px; vertical-align:middle; background:var(--line); }
+  .sw.line { height:0; border-top:3px solid; background:none; border-radius:0; }
+  .row { display:flex; gap:6px; align-items:center; }
+  #vars { margin-top:4px; max-height:42vh; overflow:auto; border-top:1px solid var(--line); }
+  .var { display:grid; grid-template-columns:36px 36px 1fr; gap:4px; align-items:center; padding:3px 0; border-bottom:1px solid var(--line); }
+  .var .vn { font-weight:700; overflow-wrap:anywhere; }
+  .var .ln { grid-column:3; font-size:12px; opacity:.85; overflow-wrap:anywhere; }
+  .varhead { display:grid; grid-template-columns:36px 36px 1fr; gap:4px; font-size:11px; font-weight:700; margin-top:10px; text-align:center; }
+  .varhead span:last-child { text-align:left; }
+  .var input { justify-self:center; margin:0; }
+  .hint { font-size:12px; opacity:.85; margin:4px 0 0; }
+  label.chk { display:flex; align-items:center; gap:6px; font-weight:400; font-size:13px; margin:6px 0 0; }
+  #opacity { width:100%; accent-color:var(--accent); }
+  details { margin-top:12px; font-size:11px; }
+  details summary { cursor:pointer; font-weight:700; }
+
+  #legend { position:static; flex:none; align-self:flex-start; margin-top:auto; padding:8px 12px 6px; background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; max-width:calc(100vw - 24px); min-width:250px; }
+  #legend .title { font-size:12px; font-weight:700; margin-bottom:4px; }
+  #legend .bar { display:flex; height:12px; }
+  #legend .bar span { flex:1; }
+  #legend .ticks { position:relative; height:16px; font-size:11px; margin:2px 0 0; }
+  #legend .ticks span { position:absolute; transform:translateX(-50%); white-space:nowrap; }
+  #legend .line { display:flex; align-items:center; gap:6px; font-size:11px; margin-top:5px; }
+  #legend .line i { display:inline-block; width:22px; height:0; border-top:3px solid; }
+
+  #timebar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:8px 14px; background:var(--bar); border-bottom:1px solid var(--line); }
+  #timebar .grp { display:flex; align-items:center; gap:4px; }
+  #timebar .runbox { border:1px solid var(--line); border-radius:8px; padding:3px 8px 4px; background:var(--field); }
+  #timebar .runbox span { display:block; font-size:10px; letter-spacing:.7px; text-transform:uppercase; opacity:.8; }
+  #timebar .runbox select { border:none; padding:0; width:180px; font-weight:700; background:transparent; }
+  #timebar .speed { min-width:52px; font-weight:700; }
+  #timebar button { min-width:34px; }
+  #slider { flex:1 1 240px; min-width:160px; padding-bottom:14px; position:relative; }
+  #fhr { width:100%; margin:0; accent-color:var(--accent); display:block; }
+  #ticks { position:absolute; left:8px; right:8px; top:20px; height:14px; font-size:11px; }
+  #ticks span { position:absolute; transform:translateX(-50%); }
+  #valid { display:flex; align-items:center; gap:8px; min-width:290px; }
+  #valid b { font-size:17px; color:var(--head); }
+  #valid small { display:block; font-weight:400; font-size:11px; opacity:.85; }
+  #dot { width:10px; height:10px; border-radius:50%; background:var(--ok); flex:none; }
+  #dot.busy { background:var(--busy); animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.35; } }
+  #preload { display:flex; align-items:center; gap:6px; font-size:12px; margin:0; font-weight:400; white-space:nowrap; }
+  #statusbar { flex:none; display:flex; gap:12px; align-items:center; padding:3px 14px; background:var(--bar); border-top:1px solid var(--line); font-size:12px; min-height:24px; }
+  #status { flex:1; }
+  #status.err { color:var(--err); }
+  .maplibregl-ctrl-scale { background:#ffffffcc; }
+
+  .modal { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:#011837B3; }
+  .modal .box { background:var(--bg); color:var(--fg); border-radius:12px; padding:18px 22px; max-width:440px; width:calc(100vw - 32px); max-height:calc(100vh - 32px); overflow:auto; }
+  #aboutBox .box { max-width:640px; }
+  #aboutBox h3 { margin:16px 0 4px; font-size:15px; text-transform:none; letter-spacing:0; color:var(--head); }
+  #aboutBox p, #aboutBox li { font-size:13px; }
+  #aboutBox a { color:var(--head); }
+  #aboutBox .ack { font-size:11px; opacity:.85; }
+  .modal h2 { margin:0 0 8px; font-size:17px; }
+  #help table { border-collapse:collapse; width:100%; font-size:13px; }
+  #help td { padding:3px 6px; border-bottom:1px solid var(--line); }
+  kbd { font:12px Poppins, Helvetica, Arial, sans-serif; background:var(--bar); border:1px solid var(--line); border-radius:4px; padding:1px 6px; }
+
+  @media (max-width: 640px) { header h1 { font-size:16px; } header .logo img { height:26px; } #valid { min-width:0; } #timebar .runbox select { width:100%; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo"><img src="img/NSF-NCAR_Logo_Color_RGB.png" alt="NSF NCAR, operated by UCAR"></span>
+  <h1>CREDIT Viewer</h1>
+  <button id="aboutBtn" class="round" title="About CREDIT Viewer" aria-label="About CREDIT Viewer">?</button>
+  <span class="sp"></span>
+  <button id="copyBtn" title="Copy a link to this view (run, hour, layers and map position)">Copy link</button>
+  <button id="helpBtn2" title="Keyboard shortcuts (?)">Shortcuts</button>
+  <button id="gearBtn" aria-controls="settings" title="Colormaps, units, basemap and theme">&#9881; Settings</button>
+  <button id="layersBtn" aria-controls="layers" title="Show or hide the layer list">Layers</button>
+</header>
+
+<div id="timebar">
+  <div class="runbox"><span>Model run</span><select id="run" aria-label="Model run"></select></div>
+  <div id="valid"><span id="dot" title="Green: ready. Orange: loading."></span><div id="vtext"></div></div>
+  <div class="grp">
+    <button id="first" title="First hour (Home)" aria-label="First hour">&#9198;</button>
+    <button id="prev" title="Previous hour (&larr;)" aria-label="Previous hour">&#9664;</button>
+    <button id="play" class="primary" title="Play / pause (Space)" aria-label="Play or pause">&#9654;</button>
+    <button id="next" title="Next hour (&rarr;)" aria-label="Next hour">&#9654;&#65038;</button>
+    <button id="last" title="Last hour (End)" aria-label="Last hour">&#9197;</button>
+  </div>
+  <div class="grp"><button id="speed" class="speed" title="Animation speed: click to cycle, or use [ and ]" aria-label="Animation speed">1&times;</button></div>
+  <div id="slider"><input id="fhr" type="range" min="0" max="0" step="1" value="0" aria-label="Forecast hour"><div id="ticks" aria-hidden="true"></div></div>
+  <label id="preload" title="Download every forecast hour of the selected layers into the browser so playback is smooth"><input id="preloadChk" type="checkbox"> <span id="preloadTxt">Preload run</span></label>
+</div>
+
+<main>
+  <div id="map"></div>
+
+  <div id="leftcol">
+  <aside id="layers" class="panel" aria-label="Layers">
+    <div class="phead"><h2>Layers</h2><button id="layersHide" class="linkbtn">Hide</button></div>
+    <label for="levelSel" id="levelLabel">Level</label>
+    <select id="levelSel"></select>
+    <label for="varFilter">Variables</label>
+    <input id="varFilter" type="search" placeholder="Filter variables" autocomplete="off">
+    <div class="varhead"><span title="Shaded fill">Fill</span><span title="Contour lines">Lines</span><span>Variable</span></div>
+    <div id="vars" role="group" aria-label="Variables"></div>
+    <p class="hint">Pick one shaded variable, and any number of contour overlays.</p>
+    <label for="opacity">Fill opacity</label>
+    <input id="opacity" type="range" min="10" max="100" value="80" aria-label="Fill opacity">
+    <h3>Map overlays</h3>
+    <label for="basemapSel">Basemap</label>
+    <select id="basemapSel" aria-label="Basemap"></select>
+    <label class="chk"><input id="bdCoast" type="checkbox"> Coastlines and country borders</label>
+    <label class="chk"><input id="bdStates" type="checkbox"> States and provinces</label>
+  </aside>
+
+  <div id="legend" hidden></div>
+  </div>
+
+  <aside id="settings" class="panel" aria-label="Settings" hidden></aside>
+</main>
+
+<footer id="statusbar"><div id="status" role="status"></div><button id="aboutLink" class="linkbtn">About and acknowledgment</button></footer>
+
+<div id="help" class="modal" hidden role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+  <div class="box">
+    <h2>Keyboard shortcuts</h2>
+    <table>
+      <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> or <kbd>,</kbd> <kbd>.</kbd></td><td>Previous / next forecast hour</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>Play / pause</td></tr>
+      <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>First / last hour</td></tr>
+      <tr><td><kbd>Shift</kbd>+<kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Earlier / later model run</td></tr>
+      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Slower / faster animation</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show or hide this list</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Close this list or the settings</td></tr>
+    </table>
+    <p style="text-align:right;margin:12px 0 0"><button id="helpClose" class="primary">Close</button></p>
+  </div>
+</div>
+
+<div id="aboutBox" class="modal" hidden role="dialog" aria-modal="true" aria-label="About CREDIT Viewer">
+  <div class="box">
+    <h2>About CREDIT Viewer</h2>
+    <p>CREDIT Viewer is a local web map for forecasts made with CREDIT (Community Research Earth Digital Intelligence
+       Twin), the NSF NCAR platform for training and running AI weather and climate models. It reads the output of
+       <code>credit rollout</code> and <code>credit realtime</code> and draws it with WebGL.</p>
+    <h3>Citing CREDIT</h3>
+    <p>Schreck, J.S., Sha, Y., Chapman, W. et al. Community Research Earth Digital Intelligence Twin: a scalable
+       framework for AI-driven Earth System Modeling. <i>npj Clim Atmos Sci</i> 8, 239 (2025).
+       <a href="https://doi.org/10.1038/s41612-025-01125-6" target="_blank" rel="noopener">https://doi.org/10.1038/s41612-025-01125-6</a></p>
+    <h3>Code</h3>
+    <ul>
+      <li><a href="https://github.com/NCAR/miles-credit" target="_blank" rel="noopener">miles-credit</a>: the CREDIT platform, including this viewer (<code>credit viewer</code>)</li>
+      <li><a href="https://miles-credit.readthedocs.io/en/latest/viewer.html" target="_blank" rel="noopener">Viewer documentation</a></li>
+    </ul>
+    <h3>Credits</h3>
+    <p>Map rendered with <a href="https://github.com/tsupinie/autumnplot-gl" target="_blank" rel="noopener">autumnplot-gl</a>
+       by Tim Supinie and <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a>. Basemaps are
+       provided by Carto, OpenFreeMap, Esri and OpenTopoMap, with data from OpenStreetMap contributors; coastline and
+       boundary lines are from Natural Earth. Attribution for the active basemap is shown at the lower right of the map.</p>
+    <h3>Acknowledgment</h3>
+    <p class="ack">This material is based upon work supported by the NSF National Center for Atmospheric Research, a major
+       facility sponsored by the U.S. National Science Foundation and managed by the University Corporation for
+       Atmospheric Research. Any opinions, findings and conclusions or recommendations expressed in this material
+       do not necessarily reflect the views of NSF.</p>
+    <p style="text-align:right;margin:12px 0 0"><button id="aboutClose" class="primary">Close</button></p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<!-- autumnplot-gl 4.1.1 (MIT), vendored; it loads its worker/wasm siblings relative to this script tag -->
+<script src="vendor/autumnplot-gl/autumnplot-gl.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = { run:$("run"), levelSel:$("levelSel"), levelLabel:$("levelLabel"), fhr:$("fhr"), play:$("play"), speed:$("speed"),
+             valid:$("vtext"), dot:$("dot"), ticks:$("ticks"), opacity:$("opacity"), preload:$("preloadChk"), preloadTxt:$("preloadTxt"),
+             bdStates:$("bdStates"), bdCoast:$("bdCoast"), basemapSel:$("basemapSel"), copy:$("copyBtn"), status:$("status"), legend:$("legend"), vars:$("vars"), varFilter:$("varFilter"),
+             layers:$("layers"), settings:$("settings"), help:$("help"), about:$("aboutBox") };
+
+function setBusy(b) { state.busy = b; el.dot.classList.toggle("busy", b); }
+function setStatus(msg, isErr) { el.status.textContent = msg || ""; el.status.className = isErr ? "err" : ""; }
+
+// MapLibre (and the basemap) come from a CDN; say so plainly if the browser cannot reach it.
+if (typeof maplibregl === "undefined" || typeof apgl === "undefined") {
+  setStatus("Could not load the map libraries (MapLibre comes from cdn.jsdelivr.net, so this browser needs internet access).", true);
+  throw new Error("map libraries not loaded");
+}
+
+// ---------------------------------------------------------------- preferences (per browser, optional)
+const PREF_KEY = "creditViewer.prefs.v1";
+function loadPrefs() { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (_) { return {}; } }
+function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(state.prefs)); } catch (_) { /* storage unavailable: fine */ } }
+function freshPrefs(p) {
+  p = p || {};
+  return { basemap:p.basemap || null, opacity:Number(p.opacity) || 80, speed:Number(p.speed) || 1,
+           theme:["light", "dark", "system"].includes(p.theme) ? p.theme : "light", preload:p.preload === true,
+           states:p.states !== false, coast:p.coast !== false,
+           colormaps:p.colormaps || {}, units:p.units || {}, lineColors:p.lineColors || {}, intervals:p.intervals || {} };
+}
+
+function applyTheme() {
+  const t = state.prefs.theme;
+  const dark = t === "dark" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+const LINE_COLORS = [["Space", "#011837"], ["NCAR Blue", "#0057C2"], ["Orange", "#FAA119"], ["Yellow", "#FFDD31"], ["White", "#FFFFFF"], ["Light Blue", "#42C0FF"]];
+const NE = "https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/";
+// Overlay id -> [preference key, data URL, line width, light color, dark color]; drawn in this order, above the fields.
+const OVERLAYS = {
+  "bd-states":  ["states", NE + "ne_50m_admin_1_states_provinces_lines.geojson", 0.8, "#6b7686", "#aab2bf"],
+  "bd-borders": ["coast", NE + "ne_50m_admin_0_boundary_lines_land.geojson", 1.3, "#2d3748", "#e2e6ed"],
+  "bd-coast":   ["coast", NE + "ne_50m_coastline.geojson", 1.1, "#2d3748", "#e2e6ed"],
+};
+const state = { pending:null, preloadReq:0, preloadKey:"", styles:null, meta:null, hours:[], hourIdx:0, level:null, fillName:null, lineNames:[], runs:[],
+                req:0, metaReq:0, busy:false, timer:null, cache:new Map(), current:null, layerIds:[],
+                styleOk:false, basemap:null, prefs:freshPrefs(loadPrefs()) };
+let map = null;
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    let detail = r.statusText;
+    try { detail = (await r.json()).detail || detail; } catch (_) { /* not JSON */ }
+    throw new Error(detail);
+  }
+  return r.json();
+}
+
+function fill(select, items, labelOf) {
+  select.replaceChildren();
+  for (const it of items) {
+    const o = document.createElement("option");
+    o.value = String(it.value !== undefined ? it.value : it);
+    o.textContent = labelOf ? labelOf(it) : String(it);
+    select.appendChild(o);
+  }
+}
+
+// "m s**-1" -> "m s⁻¹", "degC" -> "°C", "degF" -> "°F" (display only; the API keeps the CF-style string).
+const SUPERSCRIPT = { "-":"⁻", "0":"⁰", "1":"¹", "2":"²", "3":"³", "4":"⁴", "5":"⁵", "6":"⁶", "7":"⁷", "8":"⁸", "9":"⁹" };
+function prettyUnits(u) {
+  if (!u) return u;
+  if (u === "degC") return "°C";
+  if (u === "degF") return "°F";
+  return u.replace(/\*\*(-?\d+)/g, (_, e) => Array.from(e, c => SUPERSCRIPT[c]).join(""));
+}
+
+// ---------------------------------------------------------------- map and basemap
+function basemapStyle(id) { return state.styles.basemaps[id].style; }
+
+function initMap() {
+  const wanted = state.prefs.basemap;
+  state.basemap = state.styles.basemaps[wanted] ? wanted : state.styles.default_basemap;
+  map = new maplibregl.Map({ container:"map", style:basemapStyle(state.basemap), center:[-98, 38], zoom:2.5, hash:true });
+  map.addControl(new maplibregl.NavigationControl({ showCompass:false }), "top-right");
+  map.addControl(new maplibregl.ScaleControl({ unit:"imperial" }), "bottom-right");
+  map.addControl(new maplibregl.ScaleControl({ unit:"metric" }), "bottom-right");
+  map.on("style.load", () => { state.styleOk = true; if (state.current) drawAll(state.current); else syncBoundaries(); });
+  map.on("error", e => {   // typically the basemap style or tiles could not be fetched; fields still draw
+    if (e && e.error && !state.current) setStatus("Basemap problem: " + (e.error.message || e.error) + " (try the Plain basemap in Settings).", true);
+  });
+  // If the style never arrives (offline browser, blocked CDN), fall back to the tile-free basemap.
+  setTimeout(() => {
+    if (!state.styleOk && state.styles.basemaps.plain && state.basemap !== "plain") {
+      setStatus("The basemap did not load; using the plain background.", true);
+      applyBasemap("plain", false);
+    }
+  }, 10000);
+}
+
+function whenStyle() {
+  return state.styleOk ? Promise.resolve() : new Promise(res => map.once("style.load", res));
+}
+
+function applyBasemap(id, remember) {
+  if (!state.styles.basemaps[id]) return;
+  state.basemap = id;
+  el.basemapSel.value = id;
+  if (remember) { state.prefs.basemap = id; savePrefs(); }
+  state.styleOk = false;
+  state.layerIds = [];                           // setStyle drops our custom layers; style.load redraws them
+  map.setStyle(basemapStyle(id));
+}
+
+// Coastlines, country borders and state/province lines (Natural Earth, from jsDelivr) drawn above the fields: the
+// basemap's own lines sit under the shaded fill and are hidden by it. setStyle() drops sources and layers, so this
+// runs again after every style.load; moveLayer keeps the lines on top of freshly drawn fields.
+function syncBoundaries() {
+  if (!map || !state.styleOk) return;
+  const dark = /dark/.test(state.basemap || "");
+  for (const id of Object.keys(OVERLAYS)) {
+    const [pref, url, width, light, night] = OVERLAYS[id];
+    if (state.prefs[pref]) {
+      if (!map.getSource(id)) map.addSource(id, { type:"geojson", data:url });
+      if (!map.getLayer(id)) map.addLayer({ id, type:"line", source:id, paint:{ "line-width":width, "line-opacity":0.85, "line-color":light } });
+      map.setPaintProperty(id, "line-color", dark ? night : light);
+      map.moveLayer(id);
+    } else if (map.getLayer(id)) {
+      map.removeLayer(id);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- shareable URL (query string; the map position is the hash)
+function readUrlState() {
+  const q = new URLSearchParams(location.search);
+  if (!Array.from(q.keys()).length) return null;
+  const fh = q.has("fh") ? Number(q.get("fh")) : null;
+  return { run:q.get("run"), fh:fh !== null && isFinite(fh) ? fh : null,
+           fill:q.has("fill") ? q.get("fill") : undefined,
+           lines:q.has("lines") ? q.get("lines").split(",").filter(Boolean) : undefined,
+           level:q.get("level") };
+}
+function syncUrl(force) {
+  if (!state.meta || (state.timer && !force)) return;      // not on every playback frame
+  const q = new URLSearchParams();
+  q.set("run", el.run.value);
+  if (state.hours.length) q.set("fh", String(state.hours[state.hourIdx]));
+  q.set("fill", state.fillName || "");
+  if (state.lineNames.length) q.set("lines", state.lineNames.join(","));
+  if (!el.levelSel.hidden && state.level !== null && state.level !== undefined) q.set("level", String(state.level));
+  try { history.replaceState(null, "", "?" + q.toString() + location.hash); } catch (_) { /* some browsers rate-limit this */ }
+}
+
+// ---------------------------------------------------------------- data cache (decoded fields, byte-budget LRU)
+const CACHE_BYTES = 200 * 1024 * 1024;
+function cacheKey(params) { return params.toString(); }
+function cacheBytes() { let n = 0; for (const e of state.cache.values()) n += e.values.byteLength; return n; }
+function decode(b64) {
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const u8 = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Float32Array(buf);   // payload is little-endian float32; all browsers run little-endian
+}
+async function fetchField(params) {
+  const key = cacheKey(params);
+  const hit = state.cache.get(key);
+  if (hit) { state.cache.delete(key); state.cache.set(key, hit); return hit; }   // mark as most recent
+  const f = await getJSON("api/field?" + params.toString());
+  const entry = Object.assign({}, f, { values: decode(f.data) });
+  delete entry.data;                             // the base64 string is no longer needed once decoded
+  state.cache.set(key, entry);
+  while (state.cache.size > 1 && cacheBytes() > CACHE_BYTES) state.cache.delete(state.cache.keys().next().value);
+  return entry;
+}
+
+// ---------------------------------------------------------------- variables, styles, selection
+function varByName(name) { return state.meta ? state.meta.variables.find(v => v.name === name) : undefined; }
+function styleOf(v) {
+  const t = state.styles.variable_types[v.style];
+  return Object.assign({}, state.styles.default_style, t || {});
+}
+// Units to request: the user's choice, else the style's default units when the variable offers them, else native.
+function unitsFor(v) {
+  const opts = v.unit_options || [];
+  const chosen = state.prefs.units[v.name];
+  if (chosen && opts.includes(chosen)) return chosen;
+  const st = styleOf(v);
+  if (st.units && opts.includes(st.units)) return st.units;
+  return null;
+}
+function colormapFor(v) {
+  const name = state.prefs.colormaps[v.name];
+  return state.styles.colormaps[name] ? name : styleOf(v).colormap;
+}
+function niceInterval(span) {
+  if (!(span > 0)) return 1;
+  const raw = span / 10, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 5, 10]) if (m * mag >= raw) return m * mag;
+  return 10 * mag;
+}
+// The style's fixed range and interval only apply while the data are shown in the style's units.
+function styleUnitsFor(v) {
+  const st = styleOf(v), opts = v.unit_options || [];
+  return st.units && opts.includes(st.units) ? st.units : v.units;
+}
+function rangeFor(v, f) {
+  const st = styleOf(v);
+  if (st.range && f.units === styleUnitsFor(v)) return [st.range[0], st.range[1]];
+  const lo = f.min, hi = f.max;
+  if (!(isFinite(lo) && isFinite(hi))) return [0, 1];
+  return lo === hi ? [lo - 0.5, hi + 0.5] : [lo, hi];
+}
+function intervalFor(v, f, lo, hi) {
+  const user = Number(state.prefs.intervals[v.name]);
+  let iv = user > 0 ? user : null;
+  const st = styleOf(v);
+  if (!iv && st.contour_interval && f.units === styleUnitsFor(v)) iv = st.contour_interval;
+  if (!iv || (hi - lo) / iv > 60) iv = niceInterval(hi - lo);   // never draw an unreadable number of lines
+  return iv;
+}
+function lineColorFor(v, i) {
+  return state.prefs.lineColors[v.name] || LINE_COLORS[(i + 2) % LINE_COLORS.length][1];
+}
+
+function selection() {
+  const fill = varByName(state.fillName) || null;
+  const lines = state.lineNames.map(varByName).filter(Boolean);
+  return { fill, lines };
+}
+function levelFor(v) {
+  if (!(v.levels && v.levels.length)) return null;
+  return v.levels.map(String).includes(String(state.level)) ? state.level : v.levels[0];
+}
+
+// ---------------------------------------------------------------- drawing
+function removeDrawn() {
+  for (const id of state.layerIds) if (map.getLayer(id)) map.removeLayer(id);
+  state.layerIds = [];
+}
+function gridFor(f) {
+  const [nj, ni] = f.shape, b = f.bounds;          // rows = latitude (south->north), cols = longitude
+  return new apgl.PlateCarreeGrid(ni, nj, b.lon_min, b.lat_min, b.lon_max, b.lat_max);
+}
+function addLayer(id, component) { map.addLayer(new apgl.PlotLayer(id, component)); state.layerIds.push(id); }
+
+function drawAll(cur) {
+  removeDrawn();
+  if (cur.fill) {
+    const { f, v } = cur.fill;
+    const colors = state.styles.colormaps[colormapFor(v)];
+    const [lo, hi] = rangeFor(v, f);
+    const levels = colors.map((_, i) => lo + (hi - lo) * i / colors.length).concat([hi]);
+    // Pass a copy: the library may take ownership of the buffer, and the cached array must stay intact.
+    const field = new apgl.RawScalarField(gridFor(f), f.values.slice());
+    const cmap = new apgl.ColorMap(levels, colors, { underflow_color:colors[0], overflow_color:colors[colors.length - 1] });
+    addLayer("credit-fill", new apgl.ContourFill(field, { cmap, opacity:state.prefs.opacity / 100 }));
+    cur.fill.colors = colors; cur.fill.levels = levels;
+  }
+  cur.lines.forEach((ln, i) => {
+    const { f, v } = ln;
+    ln.interval = intervalFor(v, f, f.min, f.max);
+    ln.color = lineColorFor(v, i);
+    const field = new apgl.RawScalarField(gridFor(f), f.values.slice());
+    addLayer("credit-lines-" + i, new apgl.Contour(field, { color:ln.color, interval:ln.interval, line_width:1.6 }));
+  });
+  drawLegend(cur);
+  syncBoundaries();
+  refreshSwatches();
+}
+
+// About five round tick values inside [lo, hi] for the legend.
+function niceTicks(lo, hi) {
+  if (!(hi > lo)) return [lo];
+  const step = niceInterval((hi - lo) * 2), out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k <= Math.floor(hi / step + 1e-9); k++) out.push(k * step);
+  return out;
+}
+
+function drawLegend(cur) {
+  el.legend.replaceChildren();
+  el.legend.hidden = !(cur.fill || cur.lines.length);
+  const title = (v, f) => v.name + (f.units ? ` (${prettyUnits(f.units)})` : "");
+  if (cur.fill) {
+    const { f, v, colors, levels } = cur.fill;
+    const t = document.createElement("div"); t.className = "title"; t.textContent = title(v, f);
+    if (f.units_inferred) t.title = "Units inferred from the variable name: the file has no units attribute.";
+    const bar = document.createElement("div"); bar.className = "bar";
+    for (const c of colors) { const s = document.createElement("span"); s.style.background = c; bar.appendChild(s); }
+    const ticks = document.createElement("div"); ticks.className = "ticks";
+    const lo = levels[0], hi = levels[levels.length - 1];
+    for (const tv of niceTicks(lo, hi)) {
+      const s = document.createElement("span");
+      s.textContent = String(Number(tv.toPrecision(6)));
+      s.style.left = ((tv - lo) / (hi - lo) * 100) + "%";
+      ticks.appendChild(s);
+    }
+    el.legend.append(t, bar, ticks);
+  }
+  for (const ln of cur.lines) {
+    const row = document.createElement("div"); row.className = "line";
+    const sw = document.createElement("i"); sw.style.borderColor = ln.color;
+    const tx = document.createElement("span"); tx.textContent = `${title(ln.v, ln.f)}, every ${Number(ln.interval.toPrecision(3))}`;
+    row.append(sw, tx); el.legend.appendChild(row);
+  }
+}
+
+// ---------------------------------------------------------------- render: fetch the selected layers for the current hour
+function paramsFor(v, fhr) {
+  const q = new URLSearchParams({ run:el.run.value, fhr:String(fhr), var:v.name });
+  const lvl = levelFor(v);
+  if (lvl !== null) q.set("level", String(lvl));
+  const u = unitsFor(v);
+  if (u) q.set("units", u);
+  return q;
+}
+
+async function render() {
+  if (!state.meta) return;
+  const myReq = ++state.req;
+  if (!state.hours.length) { setStatus("This run has no forecast hours yet.", true); return; }
+  const sel = selection();
+  const fhr = state.hours[state.hourIdx];
+  updateTimeLabels();
+  syncUrl(false);
+  const wanted = [];
+  if (sel.fill) wanted.push({ role:"fill", v:sel.fill });
+  sel.lines.forEach(v => wanted.push({ role:"line", v }));
+  if (!wanted.length) {
+    removeDrawn(); state.current = null; el.legend.hidden = true; setBusy(false);
+    preloadRun();
+    setStatus(state.meta.variables.length ? "Choose a variable to draw." : "This run has no variables the viewer can draw.", !state.meta.variables.length);
+    return;
+  }
+  for (const w of wanted) w.params = paramsFor(w.v, fhr);
+  setBusy(true);
+  if (!wanted.every(w => state.cache.has(cacheKey(w.params)))) setStatus("Loading…");
+  let fields;
+  try { fields = await Promise.all(wanted.map(w => fetchField(w.params))); }
+  catch (e) {
+    if (myReq === state.req) { setBusy(false); setStatus(String(e.message || e), true); }
+    return;
+  }
+  if (myReq !== state.req) return;               // a newer request superseded this one
+  setBusy(false);
+  await whenStyle();
+  if (myReq !== state.req) return;               // superseded while the basemap was still loading
+  const cur = { fill:null, lines:[] };
+  wanted.forEach((w, i) => {
+    const item = { f:fields[i], v:w.v };
+    if (w.role === "fill") cur.fill = item; else cur.lines.push(item);
+  });
+  state.current = cur;
+  drawAll(cur);
+  const first = cur.fill || cur.lines[0];
+  const lvl = levelFor(first.v);
+  setStatus(`${first.v.name}${lvl !== null ? " @ level " + lvl : ""}${wanted.length > 1 ? " + " + (wanted.length - 1) + " more" : ""}, ${first.f.shape[1]}×${first.f.shape[0]}`);
+  preloadRun();
+}
+
+// ---------------------------------------------------------------- preload: fetch every hour of the selected layers
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function preloadRun() {
+  const sel = selection();
+  const vars = [sel.fill].concat(sel.lines).filter(Boolean);
+  if (!el.preload.checked || !vars.length || state.hours.length < 2 || !state.current) {
+    state.preloadReq++; state.preloadKey = "";
+    el.preloadTxt.textContent = "Preload run";
+    return;
+  }
+  const key = [el.run.value, String(state.level), vars.map(v => v.name + ":" + (unitsFor(v) || "")).join("|")].join("#");
+  if (key === state.preloadKey) return;                      // already preloading or done for this selection
+  state.preloadKey = key;
+  const my = ++state.preloadReq, run = el.run.value;
+  const first = state.current.fill || state.current.lines[0];
+  const per = first.f.values.byteLength;                      // keep within the browser cache, or the earliest hours are evicted
+  const maxHours = Math.max(1, Math.floor(Math.floor(CACHE_BYTES * 0.9 / per) / vars.length));
+  const n = state.hours.length, count = Math.min(n, maxHours);
+  let done = 0;
+  for (let k = 0; k < count; k++) {
+    const idx = (state.hourIdx + k) % n;                      // from the current hour, wrapping
+    while (state.busy) { await sleep(150); if (my !== state.preloadReq) return; }
+    if (my !== state.preloadReq || el.run.value !== run) return;
+    try { await Promise.all(vars.map(v => fetchField(paramsFor(v, state.hours[idx])))); }
+    catch (e) { if (my === state.preloadReq) { el.preloadTxt.textContent = "Preload stopped"; state.preloadKey = ""; } return; }
+    done++;
+    if (my === state.preloadReq) el.preloadTxt.textContent = `Preloading ${done}/${count}`;
+  }
+  if (my === state.preloadReq) el.preloadTxt.textContent = count < n ? `Preloaded ${count} of ${n} h (cache limit)` : "Preload run ready";
+}
+
+// ---------------------------------------------------------------- time controls
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function fmtTime(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  const p = n => String(n).padStart(2, "0");
+  return `${DAYS[d.getUTCDay()]} ${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+}
+function updateTimeLabels() {
+  const m = state.meta;
+  if (!m || !state.hours.length) { el.valid.textContent = ""; return; }
+  const fhr = state.hours[state.hourIdx];
+  el.fhr.value = String(state.hourIdx);
+  const vt = m.valid_times ? m.valid_times[state.hourIdx] : null;
+  el.valid.replaceChildren();
+  const b = document.createElement("b"); b.textContent = "F" + String(fhr).padStart(2, "0");
+  el.valid.append(b, document.createTextNode(" " + (vt ? "Valid " + fmtTime(vt) : "forecast hour")));
+  const small = document.createElement("small");
+  small.textContent = `+${fhr} h` + (m.init ? ` from the ${fmtTime(m.init)} run` : "");
+  el.valid.appendChild(small);
+}
+// Hour labels under the slider (every 1, 2, 3, 6, 12, 24 or 48 h, whichever gives at most about 8).
+function buildTicks() {
+  el.ticks.replaceChildren();
+  const n = state.hours.length;
+  if (n < 2) return;
+  const first = state.hours[0], last = state.hours[n - 1];
+  let step = 1;
+  for (const s of [1, 2, 3, 6, 12, 24, 48]) { step = s; if ((last - first) / s <= 8) break; }
+  for (let h = Math.ceil(first / step) * step; h <= last; h += step) {
+    const i = state.hours.indexOf(h);
+    if (i < 0) continue;
+    const sp = document.createElement("span"); sp.textContent = String(h); sp.style.left = (i / (n - 1) * 100) + "%";
+    el.ticks.appendChild(sp);
+  }
+}
+function setHour(i) {
+  if (!state.hours.length) return;
+  state.hourIdx = Math.max(0, Math.min(state.hours.length - 1, i));
+  render();
+}
+function stopPlay() {
+  if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  el.play.textContent = "▶";
+  syncUrl(false);
+}
+function startPlay() {
+  if (state.hours.length < 2) return;            // nothing to animate
+  if (state.timer) clearInterval(state.timer);
+  el.play.textContent = "❚❚";
+  state.timer = setInterval(() => {
+    if (state.busy) return;                      // wait for the current hour: do not queue requests over a slow link
+    setHour((state.hourIdx + 1) % state.hours.length);
+  }, 800 / state.prefs.speed);
+}
+function togglePlay() { if (state.timer) stopPlay(); else startPlay(); }
+const SPEEDS = [0.5, 1, 2, 4];
+function showSpeed() { el.speed.textContent = state.prefs.speed + "×"; }
+function setSpeed(i) {                           // i is an index into SPEEDS
+  state.prefs.speed = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i))]; savePrefs(); showSpeed();
+  if (state.timer) startPlay();
+}
+function stepSpeed(d) { setSpeed(SPEEDS.indexOf(state.prefs.speed) + d); }
+function stepRun(d) {                             // runs are listed newest first: +1 is an earlier run
+  const i = el.run.selectedIndex + d;
+  if (i < 0 || i >= el.run.options.length) return;
+  el.run.selectedIndex = i;
+  loadMeta().catch(e => setStatus(String(e.message || e), true));
+}
+
+// ---------------------------------------------------------------- layer list and level
+const GROUP_LABELS = { temperature:"Temperature", mslp:"Pressure", pressure:"Pressure", geopotential:"Height", wind:"Wind",
+                       humidity:"Moisture", precipitation:"Precipitation", default:"Other variables" };
+function groupLabel(key) {
+  if (GROUP_LABELS[key]) return GROUP_LABELS[key];
+  const t = String(key).replace(/_/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+// Swatch before each variable: the colormap when it is the shaded one, otherwise the line color it would use.
+function refreshSwatches() {
+  if (!state.swatches) return;
+  for (const [name, sw] of state.swatches) {
+    const v = varByName(name);
+    if (!v) continue;
+    sw.className = "sw"; sw.style.cssText = "";
+    if (name === state.fillName) {
+      sw.style.background = "linear-gradient(to right," + state.styles.colormaps[colormapFor(v)].join(",") + ")";
+    } else {
+      const i = state.lineNames.indexOf(name);
+      sw.className = "sw line";
+      sw.style.borderColor = lineColorFor(v, i >= 0 ? i : state.lineNames.length);
+      sw.style.opacity = i >= 0 ? "1" : "0.4";
+    }
+  }
+}
+function buildVarList() {
+  const q = el.varFilter.value.trim().toLowerCase();
+  el.vars.replaceChildren();
+  state.swatches = new Map();
+  const none = document.createElement("div"); none.className = "var";
+  const nr = document.createElement("input"); nr.type = "radio"; nr.name = "fill"; nr.value = ""; nr.checked = !state.fillName; nr.setAttribute("aria-label", "No shading");
+  nr.addEventListener("change", () => { state.fillName = null; onSelectionChange(); });
+  const nn = document.createElement("span"); nn.className = "vn"; nn.textContent = "No shading"; nn.style.gridColumn = "3";
+  none.append(nr, document.createElement("span"), nn); el.vars.appendChild(none);
+  const groups = new Map();                          // variable type -> variables, in order of first appearance
+  for (const v of state.meta.variables) {
+    const text = (v.name + " " + (v.long_name || "")).toLowerCase();
+    if (q && !text.includes(q) && v.name !== state.fillName && !state.lineNames.includes(v.name)) continue;
+    const key = v.style || "default";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(v);
+  }
+  for (const [key, vs] of groups) {
+    const h = document.createElement("h4"); h.textContent = groupLabel(key); el.vars.appendChild(h);
+    for (const v of vs) {
+      const row = document.createElement("div"); row.className = "var";
+      const r = document.createElement("input"); r.type = "radio"; r.name = "fill"; r.value = v.name; r.checked = v.name === state.fillName;
+      r.setAttribute("aria-label", "Shade " + v.name);
+      r.addEventListener("change", () => { state.fillName = v.name; onSelectionChange(); });
+      const c = document.createElement("input"); c.type = "checkbox"; c.checked = state.lineNames.includes(v.name);
+      c.setAttribute("aria-label", "Contour " + v.name);
+      c.addEventListener("change", () => {
+        state.lineNames = c.checked ? state.lineNames.concat([v.name]) : state.lineNames.filter(n => n !== v.name);
+        onSelectionChange();
+      });
+      const n = document.createElement("span"); n.className = "vn";
+      const sw = document.createElement("span"); state.swatches.set(v.name, sw);
+      n.append(sw, document.createTextNode(v.name));
+      row.append(r, c, n);
+      if (v.long_name) { const l = document.createElement("span"); l.className = "ln"; l.textContent = v.long_name; row.appendChild(l); }
+      el.vars.appendChild(row);
+    }
+  }
+  refreshSwatches();
+}
+function updateLevelUI() {
+  const sel = selection();
+  const first = [sel.fill].concat(sel.lines).find(v => v && v.levels && v.levels.length);
+  el.levelSel.hidden = el.levelLabel.hidden = !first;
+  if (!first) return;
+  const cur = el.levelSel.value;
+  fill(el.levelSel, first.levels);
+  const strs = first.levels.map(String);
+  const keep = strs.includes(String(state.level)) ? String(state.level) : (strs.includes(cur) ? cur : strs[0]);
+  el.levelSel.value = keep;
+  state.level = first.levels.find(l => String(l) === keep);
+}
+function onSelectionChange() {
+  updateLevelUI();
+  refreshSwatches();
+  if (!el.settings.hidden) buildSettings();
+  render();
+}
+
+// ---------------------------------------------------------------- settings panel (gear)
+function mkSelect(items, value, onChange, labelOf) {
+  const s = document.createElement("select");
+  fill(s, items, labelOf);
+  s.value = value;
+  s.addEventListener("change", () => onChange(s.value));
+  return s;
+}
+function mkLabel(text) { const l = document.createElement("label"); l.textContent = text; return l; }
+function layerSettings(box, v, role, idx) {
+  const h = document.createElement("h3"); h.textContent = (role === "fill" ? "Shaded: " : "Lines: ") + v.name; box.appendChild(h);
+  if (role === "fill") {
+    box.appendChild(mkLabel("Colormap"));
+    box.appendChild(mkSelect(Object.keys(state.styles.colormaps), colormapFor(v), val => { state.prefs.colormaps[v.name] = val; savePrefs(); render(); }));
+  } else {
+    box.appendChild(mkLabel("Line color"));
+    box.appendChild(mkSelect(LINE_COLORS.map(c => c[1]), lineColorFor(v, idx), val => { state.prefs.lineColors[v.name] = val; savePrefs(); render(); },
+                             hex => LINE_COLORS.find(c => c[1] === hex)[0]));
+    box.appendChild(mkLabel("Contour interval (blank = automatic)"));
+    const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.step = "any";
+    const cur = Number(state.prefs.intervals[v.name]); inp.value = cur > 0 ? String(cur) : "";
+    inp.addEventListener("change", () => {
+      const x = Number(inp.value);
+      if (x > 0) state.prefs.intervals[v.name] = x; else delete state.prefs.intervals[v.name];
+      savePrefs(); render();
+    });
+    box.appendChild(inp);
+  }
+  if (v.unit_options && v.unit_options.length > 1) {
+    box.appendChild(mkLabel("Units"));
+    const cur = unitsFor(v) || v.unit_options[0];
+    box.appendChild(mkSelect(v.unit_options, cur, val => { state.prefs.units[v.name] = val; savePrefs(); render(); }, prettyUnits));
+  }
+}
+function buildSettings() {
+  const box = el.settings;
+  box.replaceChildren();
+  const h = document.createElement("h2"); h.textContent = "Settings"; box.appendChild(h);
+  box.appendChild(mkLabel("Basemap"));
+  box.appendChild(mkSelect(Object.keys(state.styles.basemaps), state.basemap, id => applyBasemap(id, true), id => state.styles.basemaps[id].label));
+  box.appendChild(mkLabel("Theme"));
+  box.appendChild(mkSelect(["light", "dark", "system"], state.prefs.theme, val => { state.prefs.theme = val; savePrefs(); applyTheme(); syncBoundaries(); },
+                           t => ({ light:"Light", dark:"Dark", system:"Follow system" })[t]));
+  const sel = selection();
+  if (sel.fill) layerSettings(box, sel.fill, "fill", 0);
+  sel.lines.forEach((v, i) => layerSettings(box, v, "line", i));
+  if (!sel.fill && !sel.lines.length) { const p = document.createElement("p"); p.className = "hint"; p.textContent = "Select a variable to see its colormap and unit options."; box.appendChild(p); }
+  const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "14px";
+  const reset = document.createElement("button"); reset.textContent = "Reset to defaults";
+  reset.addEventListener("click", () => {
+    state.prefs = freshPrefs({ basemap:state.prefs.basemap }); savePrefs(); buildSettings(); render();
+    showSpeed(); el.opacity.value = String(state.prefs.opacity); el.preload.checked = false; el.bdStates.checked = true; el.bdCoast.checked = true;
+    applyTheme(); syncBoundaries();
+  });
+  const close = document.createElement("button"); close.className = "primary"; close.textContent = "Close";
+  close.addEventListener("click", toggleSettings);
+  row.append(reset, close); box.appendChild(row);
+  const note = document.createElement("p"); note.className = "hint";
+  note.textContent = "Defaults come from credit/metadata/viewer_defaults.yaml (or the file given with --styles). Your choices are remembered in this browser.";
+  box.appendChild(note);
+}
+function toggleSettings() {
+  el.settings.hidden = !el.settings.hidden;
+  if (!el.settings.hidden) buildSettings();
+}
+
+// ---------------------------------------------------------------- loading runs and metadata
+async function loadRuns() {
+  const { runs } = await getJSON("api/runs");
+  state.runs = runs;
+  if (!runs.length) { setStatus("No forecast runs found in the served directory.", true); return; }
+  fill(el.run, runs);
+  const p = state.pending;
+  if (p && p.run && runs.includes(p.run)) el.run.value = p.run;
+  await loadMeta();
+}
+
+async function loadMeta() {
+  stopPlay();                                    // the hour list is about to change under the timer
+  const myMeta = ++state.metaReq;
+  const meta = await getJSON("api/meta?run=" + encodeURIComponent(el.run.value));
+  if (myMeta !== state.metaReq) return;          // the run was changed again while this was loading
+  state.meta = meta;
+  state.hours = meta.forecast_hours;
+  state.hourIdx = 0;
+  const p = state.pending; state.pending = null;   // a shared link only applies to the first load
+  if (p && p.fh !== null && state.hours.indexOf(p.fh) >= 0) state.hourIdx = state.hours.indexOf(p.fh);
+  el.fhr.max = String(Math.max(0, state.hours.length - 1));
+  buildTicks();
+  const names = new Set(meta.variables.map(v => v.name));
+  if (p) {
+    if (p.fill !== undefined) state.fillName = names.has(p.fill) ? p.fill : null;
+    if (p.lines) state.lineNames = p.lines.filter(n => names.has(n));
+    if (p.level !== null) state.level = p.level;
+  }
+  if (!names.has(state.fillName)) state.fillName = null;
+  state.lineNames = state.lineNames.filter(n => names.has(n));
+  if (!state.fillName && !state.lineNames.length && meta.variables.length) state.fillName = meta.variables[0].name;
+  buildVarList();
+  updateLevelUI();
+  if (!el.settings.hidden) buildSettings();
+  await render();
+}
+
+// ---------------------------------------------------------------- wiring
+el.run.addEventListener("change", () => loadMeta().catch(e => setStatus(String(e.message || e), true)));
+el.levelSel.addEventListener("change", () => { state.level = el.levelSel.value; render(); });
+el.varFilter.addEventListener("input", buildVarList);
+el.fhr.addEventListener("input", () => setHour(Number(el.fhr.value)));
+el.play.addEventListener("click", togglePlay);
+$("prev").addEventListener("click", () => setHour(state.hourIdx - 1));
+$("next").addEventListener("click", () => setHour(state.hourIdx + 1));
+$("first").addEventListener("click", () => setHour(0));
+$("last").addEventListener("click", () => setHour(state.hours.length - 1));
+el.speed.addEventListener("click", () => setSpeed((SPEEDS.indexOf(state.prefs.speed) + 1) % SPEEDS.length));   // cycles, wrapping
+$("layersBtn").addEventListener("click", () => { el.layers.hidden = !el.layers.hidden; });
+$("layersHide").addEventListener("click", () => { el.layers.hidden = true; });
+el.opacity.addEventListener("change", () => { state.prefs.opacity = Number(el.opacity.value); savePrefs(); if (state.current) drawAll(state.current); });
+el.basemapSel.addEventListener("change", () => { applyBasemap(el.basemapSel.value, true); if (!el.settings.hidden) buildSettings(); });
+el.bdCoast.addEventListener("change", () => { state.prefs.coast = el.bdCoast.checked; savePrefs(); syncBoundaries(); });
+el.bdStates.addEventListener("change", () => { state.prefs.states = el.bdStates.checked; savePrefs(); syncBoundaries(); });
+el.preload.addEventListener("change", () => { state.prefs.preload = el.preload.checked; savePrefs(); state.preloadKey = ""; preloadRun(); });
+el.copy.addEventListener("click", async () => {
+  syncUrl(true);
+  try { await navigator.clipboard.writeText(location.href); el.copy.textContent = "Copied"; setTimeout(() => { el.copy.textContent = "Copy link"; }, 1500); }
+  catch (_) { window.prompt("Copy this link:", location.href); }
+});
+$("gearBtn").addEventListener("click", toggleSettings);
+function toggleHelp() { el.help.hidden = !el.help.hidden; }
+function toggleAbout() { el.about.hidden = !el.about.hidden; }
+$("aboutBtn").addEventListener("click", toggleAbout);
+$("aboutLink").addEventListener("click", toggleAbout);
+$("aboutClose").addEventListener("click", toggleAbout);
+el.about.addEventListener("click", e => { if (e.target === el.about) toggleAbout(); });
+$("helpBtn2").addEventListener("click", toggleHelp);
+$("helpClose").addEventListener("click", toggleHelp);
+el.help.addEventListener("click", e => { if (e.target === el.help) toggleHelp(); });
+
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target, tag = t.tagName, type = (t.type || "").toLowerCase();
+  if (tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && type !== "range")) return;   // leave form controls alone
+  const k = e.key;
+  if (k === "Escape") { if (!el.about.hidden) toggleAbout(); else if (!el.help.hidden) toggleHelp(); else if (!el.settings.hidden) toggleSettings(); return; }
+  if (k === "?") { toggleHelp(); e.preventDefault(); return; }
+  if (!el.help.hidden || !el.about.hidden) return;
+  if (k === "ArrowLeft" || k === "ArrowRight") {
+    e.preventDefault();
+    if (e.shiftKey) stepRun(k === "ArrowLeft" ? 1 : -1); else setHour(state.hourIdx + (k === "ArrowLeft" ? -1 : 1));
+  } else if (k === ",") { setHour(state.hourIdx - 1); }
+  else if (k === ".") { setHour(state.hourIdx + 1); }
+  else if (k === "Home") { e.preventDefault(); setHour(0); }
+  else if (k === "End") { e.preventDefault(); setHour(state.hours.length - 1); }
+  else if (k === " " && tag !== "BUTTON") { e.preventDefault(); togglePlay(); }
+  else if (k === "[") { stepSpeed(-1); }
+  else if (k === "]") { stepSpeed(1); }
+});
+
+applyTheme();
+if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) el.layers.hidden = true;   // small screens: map first
+
+(async function init() {
+  try {
+    state.styles = await getJSON("api/styles");
+    fill(el.basemapSel, Object.keys(state.styles.basemaps), id => state.styles.basemaps[id].label);
+    state.pending = readUrlState();
+    el.opacity.value = String(state.prefs.opacity);
+    el.preload.checked = state.prefs.preload;
+    el.bdStates.checked = state.prefs.states; el.bdCoast.checked = state.prefs.coast;
+    if (!SPEEDS.includes(state.prefs.speed)) state.prefs.speed = 1;
+    showSpeed();
+    initMap();
+    el.basemapSel.value = state.basemap;
+    await loadRuns();
+  } catch (e) { setStatus(String(e.message || e), true); }
+})();
+</script>
+</body>
+</html>

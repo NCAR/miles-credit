@@ -1,0 +1,134 @@
+# Display defaults for `credit viewer`: colormaps, contour spacing, value ranges and basemaps.
+#
+# Override any part of this file with `credit viewer PATH --styles my_styles.yaml`. Your file is merged key by
+# key into this one: add a colormap, change one variable type, or add a basemap without repeating the rest.
+#
+# colormaps:       name -> list of hex colors, low to high (at least 2). The fill layer uses one class per color.
+# default_style:   used for any variable that matches no entry in variable_types, and fills in missing keys.
+# variable_types:  first matching entry wins. An entry matches a variable if its name is in `names`, or its
+#                  units (as stored in the file) are in `match_units`. Keys of an entry:
+#                    label             short name shown in the UI
+#                    names             exact variable names
+#                    match_units       units strings from the file, for example "K"
+#                    colormap          a key of `colormaps`
+#                    units             display units (for example degC); used only if the variable offers them
+#                    range             [min, max] in the display units, or null to scale to each field
+#                    contour_interval  spacing of contour lines in the display units, or null for automatic
+#                  `range` and `contour_interval` apply only while the display units equal `units`; with other
+#                  units the viewer scales automatically.
+# default_basemap / basemaps: free map backgrounds. `style` is a MapLibre style URL or an inline style object.
+
+colormaps:
+  ncar: ["#E8F4FF", "#BFE3FF", "#8FD1FF", "#42C0FF", "#2A8FE6", "#0057C2", "#00357A", "#011837"]
+  blues: ["#F7FBFF", "#DEEBF7", "#C6DBEF", "#9ECAE1", "#6BAED6", "#4292C6", "#2171B5", "#08519C", "#08306B"]
+  ylgnbu: ["#FFFFD9", "#EDF8B1", "#C7E9B4", "#7FCDBB", "#41B6C4", "#1D91C0", "#225EA8", "#253494", "#081D58"]
+  greens: ["#F7FCF5", "#E5F5E0", "#C7E9C0", "#A1D99B", "#74C476", "#41AB5D", "#238B45", "#006D2C", "#00441B"]
+  viridis: ["#440154", "#482878", "#3E4989", "#31688E", "#26828E", "#1F9E89", "#35B779", "#6ECE58", "#B5DE2B", "#FDE725"]
+  plasma: ["#0D0887", "#46039F", "#7201A8", "#9C179E", "#BD3786", "#D8576B", "#ED7953", "#FB9F3A", "#FDCA26", "#F0F921"]
+  rdylbu_r: ["#313695", "#4575B4", "#74ADD1", "#ABD9E9", "#E0F3F8", "#FFFFBF", "#FEE090", "#FDAE61", "#F46D43", "#D73027", "#A50026"]
+
+default_style:
+  colormap: ncar
+  units: null
+  range: null
+  contour_interval: null
+
+variable_types:
+  temperature:
+    label: Temperature
+    names: [T, T500, t2m, temperature, 2m_temperature, VAR_2T]
+    match_units: [K, degC]
+    colormap: rdylbu_r
+    units: degC
+    range: [-40, 40]
+    contour_interval: 4
+  mslp:
+    label: Sea-level pressure
+    names: [mean_sea_level_pressure, MSLP, msl, PRMSL]
+    colormap: viridis
+    units: hPa
+    range: [960, 1050]
+    contour_interval: 4
+  pressure:
+    label: Pressure
+    names: [SP, surface_pressure]
+    match_units: [Pa, hPa]
+    colormap: viridis
+    units: hPa
+    range: [500, 1050]
+    contour_interval: 50
+  geopotential:
+    label: Geopotential
+    names: [Z, Z500, geopotential]
+    colormap: plasma
+    units: dam
+    contour_interval: 6
+  wind:
+    label: Wind
+    names: [U, V, U500, V500, wind_speed, wind_speed_10m, u_component_of_wind, v_component_of_wind, VAR_10U, VAR_10V]
+    match_units: ["m s**-1"]
+    colormap: ncar
+    range: [0, 40]
+    contour_interval: 5
+  humidity:
+    label: Humidity
+    names: [Q, Q500, specific_humidity, specific_total_water]
+    match_units: ["kg kg**-1"]
+    colormap: ylgnbu
+    range: [0, 0.02]
+  precipitation:
+    label: Precipitation
+    names: [tp, total_precipitation, precip, PRECT]
+    colormap: greens
+    range: [0, 50]
+
+default_basemap: positron
+basemaps:
+  positron:
+    label: Light (Carto Positron)
+    style: https://basemaps.cartocdn.com/gl/positron-gl-style/style.json
+  dark_matter:
+    label: Dark (Carto Dark Matter)
+    style: https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json
+  voyager:
+    label: Streets (Carto Voyager)
+    style: https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json
+  openfreemap_liberty:
+    label: Detailed (OpenFreeMap Liberty)
+    style: https://tiles.openfreemap.org/styles/liberty
+  openfreemap_bright:
+    label: Bright (OpenFreeMap Bright)
+    style: https://tiles.openfreemap.org/styles/bright
+  terrain:
+    label: Terrain (Esri Shaded Relief)
+    style:
+      version: 8
+      sources:
+        relief:
+          type: raster
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}"]
+          tileSize: 256
+          maxzoom: 13
+          attribution: "Tiles © Esri, Source: Esri"
+      layers:
+        - {id: relief, type: raster, source: relief}
+  topo:
+    label: Topographic (OpenTopoMap)
+    style:
+      version: 8
+      sources:
+        topo:
+          type: raster
+          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"]
+          tileSize: 256
+          maxzoom: 17
+          attribution: "Map data © OpenStreetMap contributors, SRTM | Style © OpenTopoMap (CC-BY-SA)"
+      layers:
+        - {id: topo, type: raster, source: topo}
+  plain:
+    label: Plain (no map tiles, works offline)
+    style:
+      version: 8
+      sources: {}
+      layers:
+        - {id: background, type: background, paint: {background-color: "#F1F0EE"}}
