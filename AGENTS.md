@@ -152,15 +152,20 @@ gen1 and gen2.
 - **Building and resuming state**: `load_model_states_and_optimizer` (`credit/trainers/utils.py`) creates the
   AdamW optimizer, scheduler and AMP scaler and, on resume, restores them from `save_loc/checkpoint.pt`
   (keys `epoch`, `model_state_dict`, `optimizer_state_dict`, `scheduler_state_dict`, `scaler_state_dict`).
-  Resume is driven by `trainer.load_weights` / `load_optimizer` / `load_scheduler` / `load_scaler` /
-  `reload_epoch` / `start_epoch`; `update_learning_rate` overrides the restored LR. Users resume long runs
+  Resume is driven by `trainer.load_weights`, `load_optimizer`, `load_scheduler`, `load_scaler`,
+  `reload_epoch` and `start_epoch`; `update_learning_rate` overrides the restored LR. The three `load_*`
+  flags are not independent: if all are false, only the model weights load (fresh optimizer, scheduler
+  and scaler); if any is true, the full-restore path runs, where the optimizer state loads only with
+  `load_optimizer`, but scheduler and scaler state load whenever `start_epoch > 0`, whatever
+  `load_scheduler`/`load_scaler` say. Gen1 `trainer.mode: fsdp` reads the model and optimizer from
+  `model_checkpoint.pt` and `optimizer_checkpoint.pt` instead. Users resume long runs
   across CREDIT versions, so checkpoints written by older versions must keep loading —
   `_migrate_legacy_checkpoint` exists for this. A change to anything saved in the checkpoint needs a
   save → resume test against an uninterrupted run.
 - **Schedulers** (`credit/scheduler.py`, `load_scheduler`, `trainer.scheduler.scheduler_type`): `lambda`,
   `plateau`, `cosine-annealing`, `cosine-annealing-restarts`, `linear-warmup-cosine`. The last two step
-  every batch (`update_on_batch`); the others step once per epoch (`update_on_epoch`; `plateau` gets the
-  training metric).
+  every batch (`update_on_batch`); the others step once per epoch (`update_on_epoch`; `plateau` steps on
+  `trainer.training_metric`, default `valid_loss`, or `train_loss` with `skip_validation`).
 - **Preflight** (`credit/trainers/preflight.py`): before the first epoch, rank 0 checks DataLoader startup
   and runs a synthetic forward/backward/optimizer step to measure peak GPU memory. `fit` skips the GPU
   check for DDP/FSDP-wrapped or tensor/domain-parallel models.
@@ -214,4 +219,6 @@ surface as sphinx-build errors on the generated `docs/source/api/` pages.
 Task-specific instructions for coding agents live in `.agents/skills/` (see `.agents/README.md`):
 `credit-pr-review` (review a PR and verify each finding by running code) and `credit-issue-triage`.
 Claude Code finds them through symlinks in `.claude/skills/`, and reads this file itself from version
-2.1.281. Keep this the only project instructions file: a project `CLAUDE.md` turns that off.
+2.1.281. Keep this the only project instructions file: a `CLAUDE.md`, `.claude/CLAUDE.md` or
+`CLAUDE.local.md` in the working directory or any directory above it turns that off (a user-level
+`~/.claude/CLAUDE.md` does not).

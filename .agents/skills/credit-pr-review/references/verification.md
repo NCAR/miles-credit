@@ -56,6 +56,9 @@ Pick the ones that fit the candidate. The first two apply to almost every PR.
    `credit.models.load_model(credit.parser.credit_main_parser(conf))`. Small configs that build on CPU:
    `config/gen_1/applications/other_models/wxformer_1dg_test.yml` (CrossFormer, spectral norm on) and the
    other `*_test.yml` files there. Note that model test configs live under `config/`, not `tests/`.
+   There is no packaged small ERA5 dataset yet. For data-path repros, build one in memory like the
+   `annual_xr_dataset` fixture in `tests/era5_dataset_test.py` (6-hourly, 4 levels, 21×41 grid), which
+   `patch_era5_io_multiyear` feeds to the gen2 `LocalDataset` by patching `glob` and `xr.open_dataset`.
 4. **Round-trip training state.** For anything near checkpoints, optimizers, schedulers or preflight:
    train N steps, save, resume through `credit.trainers.utils.load_model_states_and_optimizer`, train N more,
    and compare losses with an uninterrupted run (`rel=1e-6`). Also try a checkpoint shaped like one an

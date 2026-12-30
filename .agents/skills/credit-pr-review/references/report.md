@@ -50,7 +50,9 @@ Only after the user approves the text.
 1. Check the PR head has not moved since the review: `gh api repos/NCAR/miles-credit/pulls/<N> -q .head.sha`
    must equal the commit you reviewed. If it moved, tell the user and re-verify.
 2. Check every inline anchor is inside a diff hunk on the new side (GitHub rejects others):
-   `gh api repos/NCAR/miles-credit/pulls/<N>/files -q '.[] | .filename + " " + ([.patch|scan("@@ [^@]+ @@")]|join(" "))'`
+   `gh api --paginate repos/NCAR/miles-credit/pulls/<N>/files -q '.[] | .filename + " " + ([(.patch // "") | scan("@@ [^@]+ @@")] | join(" "))'`
+   (`--paginate`: the endpoint returns 30 files per page. A file with no hunks listed has no `patch` —
+   binary, or a diff too large for GitHub to show — and cannot take inline comments.)
 3. Post one review (not separate comments) from a JSON file:
 
 ```json

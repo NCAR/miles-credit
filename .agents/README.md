@@ -15,7 +15,9 @@ the steps link to.
 
 - **Claude Code**: `.claude/skills/` holds symlinks to these folders, so the skills are available as
   `/credit-pr-review <PR number>` and `/credit-issue-triage <issue number>`. Claude Code reads
-  `AGENTS.md` itself from version 2.1.281; on older versions run `claude update`.
+  `AGENTS.md` itself from version 2.1.281; on older versions run `claude update`. Don't add a `CLAUDE.md`,
+  `.claude/CLAUDE.md` or `CLAUDE.local.md` (e.g. for personal notes): any of them, in the repo or a
+  directory above it, stops Claude Code from reading `AGENTS.md`. `~/.claude/CLAUDE.md` is fine.
 - **Other agents**: agents that read `.agents/skills/` pick them up directly. For any other agent,
   point it at the skill's `SKILL.md`, e.g. "Follow `.agents/skills/credit-pr-review/SKILL.md` for PR 564".
 
